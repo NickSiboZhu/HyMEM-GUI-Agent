@@ -16,7 +16,7 @@ from datetime import datetime
 import logging
 import re
 from typing import Optional, Dict
-
+from glob import glob
 LOG_PATH = "memory"
 clip_similarity = CLIPTextSimilarity()
 
@@ -114,106 +114,65 @@ class Memory:
     
     def _load_all_conversations(self):
         """Load all conversations from the training data directory into a single pool."""
-        print("Loading all conversations from training data...")
-        
-        # Get all dataset folders
-        dataset_folders = [f for f in os.listdir(self.training_data_path) 
-                          if os.path.isdir(os.path.join(self.training_data_path, f))]
-        seen_files = set()
-        total_conversations = 0
-        for dataset in dataset_folders:
-            # if 'conversation' in dataset:
-            #     continue
-            dataset_path = os.path.join(self.training_data_path, dataset)
-            
-            # Get all domain folders within each dataset
-            domain_folders = [f for f in os.listdir(dataset_path) 
-                             if os.path.isdir(os.path.join(dataset_path, f))]
-            
-            for domain in domain_folders:
-                domain_path = os.path.join(dataset_path, domain)
-                
-                # Get all model folders (like qwen2.5-vl)
-                model_folders = [f for f in os.listdir(domain_path) 
-                                if os.path.isdir(os.path.join(domain_path, f))]
-                
-                for model in model_folders:
-                    if model != 'qwen2.5-vl-32b':
-                        continue
-                    model_seen_files = set()
-                    model_path = os.path.join(domain_path, model)
-                    
-                    # Get all test folders or direct jsonl files
-                    items = os.listdir(model_path)
-                    
-                    # Handle different structures: some have test folders, others have direct jsonl files
-                    jsonl_files = []
-                    for item in items:
-                        item_path = os.path.join(model_path, item, 'success')
-                        if os.path.isdir(item_path):
-                            # Check if this directory contains jsonl files
-                            sub_items = os.listdir(item_path)
-                            for sub_item in sub_items:
-                                sub_item_path = os.path.join(item_path, sub_item)
-                                if not os.path.isfile(sub_item_path):
-                                    continue
-                                if sub_item.endswith('.jsonl'):
-                                    if sub_item_path not in model_seen_files:
-                                        jsonl_files.append(sub_item_path)
-                                        model_seen_files.add(sub_item_path)
-                    
-                    # Load conversations from jsonl files
-                    for jsonl_file in jsonl_files:
-                        try:
-                            with open(jsonl_file, 'r') as f:
-                                memory_file = json.load(f)
-                                task_description = memory_file['task_description']
-                                total_rounds = memory_file['total_rounds']
-                                if total_rounds < 3 or total_rounds >= 15:
-                                    logger.info(f"Skipping {jsonl_file} because it has {total_rounds} rounds")
-                                    continue
-                                if task_description == '':
-                                    logger.info(f"Skipping {jsonl_file} because task description is empty")
-                                    continue
-                                prefixed_query = f"{dataset}_{domain}: {task_description}"
-                                if prefixed_query in seen_files:
-                                    logger.info(f"Skipping {jsonl_file} because it has already been seen")
-                                    continue
-                                conversation_list = memory_file['rounds']
-                                # responses_list = [conversation['response'] for conversation in conversation_list]
-                                base64_image = self._extract_base64_image(conversation_list[0])
-                                # actual_actions = []
-                                # previous_action_name, previous_action_reasoning = None, None
-                                # for response in responses_list:
-                                #     action_json, current_action_name, current_action_reasoning = self.parse_action_from_response(response)
-                                #     if action_json:
-                                #         if current_action_name == previous_action_name:
-                                #             continue
-                                #         else:
-                                #             actual_actions.append(action_json)
-                                #             previous_action_name, previous_action_reasoning = current_action_name, current_action_reasoning
-                                #     else:
-                                #         # print(f"Error parsing action: {response}")
-                                #         continue
-                                # if len(actual_actions) < 3:
-                                #     logger.info(f"Skipping {jsonl_file} because it has {len(actual_actions)} actions")
-                                #     continue
-                                
-                                self.memories.append({
-                                    'file_path': jsonl_file,
-                                    'task_description': task_description,
-                                    'prefixed_query': prefixed_query,
-                                    'dataset': dataset,
-                                    'domain': domain,
-                                    'base64_image': base64_image
-                                })
-                                seen_files.add(prefixed_query)
-                                total_conversations += 1
-                                        
-                        
-                        except Exception as e:
-                            logger.info(f"Error loading {jsonl_file}: {e}")
+        print("Loading all conversations from training data path: ", self.training_data_path)
+        success_folders = []
+        for root, dirs, files in os.walk(self.training_data_path):
+            for dir_name in dirs:
+                if dir_name == 'success':
+                    success_folders.append(os.path.join(root, dir_name))
+        for success_folder in success_folders:
+            dataset = success_folder.split('/')[-3]
+            domain = success_folder.split('/')[-2]
+            jsonl_files = glob(os.path.join(success_folder, '*.jsonl'))
+            print("Jsonl files: ", jsonl_files)
+            # Load conversations from jsonl files
+            for jsonl_file in jsonl_files:
+                try:
+                    with open(jsonl_file, 'r') as f:
+                        memory_file = json.load(f)
+                        task_description = memory_file['task_description']
+                        total_rounds = memory_file['total_rounds']
+                        if total_rounds < 3 or total_rounds >= 15:
+                            logger.info(f"Skipping {jsonl_file} because it has {total_rounds} rounds")
                             continue
+                        if task_description == '':
+                            logger.info(f"Skipping {jsonl_file} because task description is empty")
+                            continue
+                        prefixed_query = f"{dataset}_{domain}: {task_description}"
+                        conversation_list = memory_file['rounds']
+                        # responses_list = [conversation['response'] for conversation in conversation_list]
+                        base64_image = self._extract_base64_image(conversation_list[0])
+                        # actual_actions = []
+                        # previous_action_name, previous_action_reasoning = None, None
+                        # for response in responses_list:
+                        #     action_json, current_action_name, current_action_reasoning = self.parse_action_from_response(response)
+                        #     if action_json:
+                        #         if current_action_name == previous_action_name:
+                        #             continue
+                        #         else:
+                        #             actual_actions.append(action_json)
+                        #             previous_action_name, previous_action_reasoning = current_action_name, current_action_reasoning
+                        #     else:
+                        #         # print(f"Error parsing action: {response}")
+                        #         continue
+                        # if len(actual_actions) < 3:
+                        #     logger.info(f"Skipping {jsonl_file} because it has {len(actual_actions)} actions")
+                        #     continue
+                        
+                        self.memories.append({
+                            'file_path': jsonl_file,
+                            'task_description': task_description,
+                            'prefixed_query': prefixed_query,
+                            'dataset': dataset,
+                            'domain': domain,
+                            'base64_image': base64_image
+                        })
+                        total_conversations += 1
+                                
+                
+                except Exception as e:
+                    logger.info(f"Error loading {jsonl_file}: {e}")
+                    continue
         
         print(f"Total conversations loaded: {len(self.memories)}")
     

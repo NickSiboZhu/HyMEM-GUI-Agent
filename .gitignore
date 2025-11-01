@@ -179,3 +179,7 @@ memory/memory_index/
 
 log_files/
 *.sh
+*similar_states_*.html
+*.faiss 
+*.embeddings.npy
+*.npy

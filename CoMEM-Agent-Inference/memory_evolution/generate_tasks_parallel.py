@@ -25,7 +25,7 @@ from datetime import datetime
 import asyncio
 
 # Add the parent directory to the path to import modules
-sys.path.insert(0, 'GUI-Agent')
+sys.path.insert(0, '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference')
 
 from agent.llm_config import load_tool_llm
 from config.argument_parser import config
@@ -34,7 +34,7 @@ from playwright.async_api import async_playwright
 from crawl4ai import AsyncWebCrawler
 
 # Constants
-TASK_DICTIONARY_PATH = "categories_dict.json"
+TASK_DICTIONARY_PATH = "collected_links/categories_dict.json"
 
 # Configure logging
 logging.basicConfig(
@@ -96,7 +96,7 @@ class ParallelTaskGenerator:
             self.task_dictionary = json.load(f)
         
         # Create output directory
-        self.output_dir = Path("memory_evolution/generated_tasks_V4_new")
+        self.output_dir = Path("memory_evolution/generated_tasks")
         self.output_dir.mkdir(exist_ok=True)
     
     def get_examples_for_category(self, category: str, url: str) -> List[str]:
@@ -186,7 +186,8 @@ class ParallelTaskGenerator:
             parent_urls = set()
             for url in urls:
                 if url.strip():  # Skip empty URLs
-                    parent_url = self.simplify_url(url)
+                    # parent_url = self.simplify_url(url)
+                    parent_url = url
                     parent_urls.add(parent_url)
             
             unique_urls[category] = parent_urls
@@ -432,7 +433,8 @@ Website Analysis: {info_summary}"""
                 {"type": "text", "text": info_prompt},
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{screenshot}"}}
             ]}]
-            info_response = self.llm.chat(messages).content
+            info_response, _, _ = self.llm.chat(messages)
+            info_response = info_response.content
             
             logger.info(f"Extracted information for {url}")
             
@@ -442,7 +444,8 @@ Website Analysis: {info_summary}"""
                 {"type": "text", "text": task_prompt},
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{screenshot}"}}
             ]}]
-            task_response = self.llm.chat(messages).content
+            task_response, _, _ = self.llm.chat(messages)
+            task_response = task_response.content
             
             # Step 5: Parse tasks
             tasks = self.parse_task_response(task_response, url, category)
@@ -480,7 +483,7 @@ Website Analysis: {info_summary}"""
         all_tasks = []
         processed_count = 0
         seen_urls = set()
-        filename = f"tasks_{category}.json"
+        filename = f"tasks_{category}_V94.json"
         output_path = os.path.join(self.output_dir, filename)
         if os.path.exists(output_path):
             with open(output_path, 'r', encoding='utf-8') as f:
@@ -620,7 +623,7 @@ async def main():
     args = parser.parse_args()
     
     # Load the expanded URL dictionary
-    categories_file = "categories_dict_expand_V4.json"
+    categories_file = "collected_links/categories_dict_expand_V94.json"
     
     if not os.path.exists(categories_file):
         logger.error(f"Categories file not found: {categories_file}")

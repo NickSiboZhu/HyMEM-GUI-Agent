@@ -2,6 +2,8 @@
 import base64
 import io
 import json
+import random
+from typing import Dict
 import time
 from pathlib import Path
 from typing import Any
@@ -17,14 +19,39 @@ from playwright.sync_api import (
     ViewportSize,
     sync_playwright,
 )
+# from agent.llm_config import DirectVLLMModel  # Removed to avoid circular import
 
 from .actions import Action
-from .action_parser_ground import execute_pixel_action
+from .action_parser_ground import execute_pixel_action, get_action_description
 from .processors import SimpleImageObservationProcessor, SimpleTextObservationProcessor
 from .utils import (
     DetachedPage,
     Observation,
 )
+
+def get_random_headers() -> Dict[str, str]:
+    """Generate random headers for web requests to avoid being blocked"""
+    user_agents = [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:89.0) Gecko/20100101 Firefox/89.0',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:89.0) Gecko/20100101 Firefox/89.0',
+        'Mozilla/5.0 (X11; Linux x86_64; rv:89.0) Gecko/20100101 Firefox/89.0',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Edge/91.0.864.59',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.1.1 Safari/605.1.15'
+    ]
+    
+    headers = {
+        'User-Agent': random.choice(user_agents),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Accept-Encoding': 'gzip, deflate',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+    }
+    
+    return headers
 
 class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
     """
@@ -66,6 +93,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         self.context_manager = self.browser.new_context(
             viewport=self.viewport_size,
             record_video_dir=None,
+            user_agent=get_random_headers()['User-Agent'],
         )
         self.context = self.context_manager.__enter__()
         self.page: Page = self.context.new_page()
@@ -209,6 +237,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         self.context_manager = self.browser.new_context(
             viewport=self.viewport_size,
             record_video_dir=None,
+            user_agent=get_random_headers()['User-Agent'],
         )
         self.context = self.context_manager.__enter__()
         self.page: Page = self.context.new_page()
@@ -255,7 +284,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
             self.context_manager.__exit__(None, None, None)
 
     def step(
-        self, action: Action, observation: Any = None
+        self, action: Action, observation: Any = None, old_info: dict[str, Any] = None, tool_llm: Any = None
     ) -> tuple[dict[str, Observation], float, bool, bool, dict[str, Any], str]:
         """Execute an action and return the new observation"""
         if not self.reset_finished:
@@ -277,11 +306,12 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         self.image_processor.clear_interaction_point()
 
         # Get new observation
-        observation = self._get_obs()
+        new_observation = self._get_obs()
 
         # Determine if episode is done (you can customize this logic)
         done = False
-        truncated = False
+        terminated = False
+        reasoning = ""
 
         # Safely get page content with retry mechanism
         page_content = ""
@@ -300,7 +330,27 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
                     print(f"Warning: Could not retrieve page content after {max_retries} attempts: {e}")
                     break
 
-        info = {
+        if old_info is not None:
+            page = old_info["page"]
+            old_url = page.url
+            old_page_content = page.content
+            if old_page_content == page_content:
+                print(f"Page content is the same as the old page content, action failed")
+                reasoning = "Page content is the same as the old page content, action failed"
+                return new_observation, reasoning, terminated, done, old_info, old_url
+            else:
+                old_image_bs64 = observation["image"]
+                new_image_bs64 = new_observation["image"]
+                action_str = get_action_description(action)
+                done, reasoning = self.check_if_done(old_image_bs64, new_image_bs64, action_str, tool_llm)
+                print(f"check if done: {done}")
+                if not done:
+                    print(f"action failed according to the image comparison: {reasoning}")
+                    return new_observation, reasoning, terminated, done, old_info, old_url
+                else:
+                    print("action successful")
+
+        new_info = {
             "page": DetachedPage(self.page.url, page_content),
             "fail_error": fail_error,
         }
@@ -308,7 +358,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         # Get current URL
         current_url = self.page.url
 
-        return observation, 0.0, done, truncated, info, current_url
+        return new_observation, reasoning, terminated, done, new_info, current_url
     
     def check_if_blocked(self, content: str) -> bool:
         """
@@ -344,3 +394,19 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
             return True
             
         return False
+    
+    def check_if_done(self, old_image_bs64: str, new_image_bs64: str, action_str: str, tool_llm: Any) -> bool:
+        """
+        Check if the image is the same as the old image
+        """
+        messages = [
+            {"role": "system", "content": "You are a helpful assistant. You are given an old image and a new image, the first one is the screenshot before the action is executed, the second one is the screenshot after the action is executed. You need to check if the action is successful by comparing the old image and the new image. If the action is successful, you should return 'yes' and provide the reasoning for your answer. If the action is failed, you should return 'no' and provide the reasoning for your answer. Please follow the format as Reasoning: <reasoning> Answer: <answer>"},
+            {"role": "user", "content": [{"type": "text", "text": "Is the action successful? The action is: " + action_str}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{old_image_bs64}"}}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{new_image_bs64}"}}]}
+        ]
+        response, _, _ = tool_llm.chat(messages=messages)
+        reasoning = response.content.split("Reasoning:")[1].split("Answer:")[0].strip()
+        answer = response.content.split("Answer:")[1].strip()
+        if "yes" in answer.lower():
+            return True, reasoning
+        else:
+            return False, reasoning

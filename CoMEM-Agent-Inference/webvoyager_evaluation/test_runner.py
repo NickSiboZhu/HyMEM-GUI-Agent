@@ -35,7 +35,7 @@ import re
 from pathlib import Path
 import base64
 import io
-
+import time
 
 from browser_env import (
     ActionTypes,
@@ -72,8 +72,8 @@ class TestRunner:
             sleep_after_execution=args.sleep_after_execution,
             args=args,  # Pass args to the environment
         )
-        evaluate_model = load_tool_llm(self.args)
-        self.evaluator = LLMEvaluator(vllm_client=evaluate_model)
+        self.evaluate_model = load_tool_llm(self.args, model_name='qwen2.5-vl-32b')
+        self.evaluator = LLMEvaluator(vllm_client=self.evaluate_model)
         
     def run(self, config_file_list: list[str]):
         """Run the main test loop"""
@@ -85,7 +85,6 @@ class TestRunner:
     
     def _process_config_file(self, config_file: str):
         """Process a single config file"""
-        action_list = []
 
         render_helper = RenderHelper(config_file, self.args.result_dir)
 
@@ -193,7 +192,8 @@ class TestRunner:
                             meta_data=meta,
                         )
                         return action, meta
-                    
+                    if 'error_message' in meta_data:
+                        enhanced_intent += f" The error message from the previous action is: {meta_data['error_message']}, please try another action."
                     action, meta_data = gen_action(enhanced_intent, meta_data)
                         
                 trajectory.append(action)
@@ -230,11 +230,17 @@ class TestRunner:
                     
                     break
                 try:
-                    obs, _, terminated, _, info, current_url = self.env.step(action, observation=obs)
+                    done = False
+                    max_retries = 3
+                    for i in range(max_retries):
+                        obs, reasoning, terminated, done, info, current_url = self.env.step(action, observation=obs, old_info=info, tool_llm=self.evaluate_model)
+                        if done:
+                            break
+                        time.sleep(0.1)
+                    if not done:
+                        meta_data['error_message'] = reasoning
                 except Exception as e:
                     self.logger.error(f"Error in step: {e}")
-                    terminated = False
-                    pass
                 # observation, 0.0, done, truncated, info
                 print("CURRENT: ", current_url)
 
@@ -253,20 +259,22 @@ class TestRunner:
                     
                     break
                 
-        # Store trajectory info
-        self.trajActions[config_file] = action_list
+        try:
+            score, answer_text, ori_answer = self.evaluator(config_file, self.args.result_dir)
+        except Exception as e:
+            self.logger.error(f"Error in evaluator: {e}")
+            score, answer_text, ori_answer = 0.0, "Error in evaluator", "Error in evaluator"
         
-        score, answer_text, ori_answer = self.evaluator(config_file, self.args.result_dir)
         last_action = trajectory[-1]
         pred = last_action.get("answer", "")
         reasoning = last_action.get("reasoning", "")
         self.logger.info(f"[Result] Predicted answer: {pred}\nReasoning: {reasoning}")
         
-        self.metrics_dict[config_file] = {
-                "config": config_file,
-                "success": score,
-            }
-        self.trajSuccess[config_file] = score
+        # self.metrics_dict[config_file] = {
+        #         "config": config_file,
+        #         "success": score,
+        #     }
+        # self.trajSuccess[config_file] = score
 
         result = "PASS" if score==1 else "FAIL"
         self.logger.info(f"[Result] ({result}) {config_file}")

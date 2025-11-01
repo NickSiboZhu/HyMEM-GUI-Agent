@@ -11,10 +11,10 @@ class CLIPTextSimilarity:
     def __init__(self, model_name="openai/clip-vit-base-patch32"):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model = CLIPModel.from_pretrained(model_name,
-                    cache_dir='/.cache/huggingface/hub',
+                    # cache_dir='/.cache/huggingface/hub',
                     local_files_only=False).to(self.device)
         self.processor = CLIPProcessor.from_pretrained(model_name,
-                    cache_dir='/.cache/huggingface/hub',
+                    # cache_dir='/.cache/huggingface/hub',
                     local_files_only=False)
         
     def get_text_embeddings(self, texts):

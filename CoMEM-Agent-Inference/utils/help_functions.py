@@ -153,7 +153,7 @@ def create_test_file_list_mmina(domain: str, start_idx: int = 0, end_idx: int = 
         end_idx = task_num
     
     test_file_list = [f"mmina/{domain}/{i+1}.json" for i in range(start_idx, min(end_idx, task_num))]
-    return test_file_list[:50]
+    return test_file_list
 
 def create_test_file_list_visualwebarena(domain: str, start_idx: int = 0, end_idx: int = None) -> list:
     """
@@ -204,23 +204,25 @@ def create_test_file_list_webvoyager(domain: str, start_idx: int = 0, end_idx: i
     """
     all_items = os.listdir('webvoyager_evaluation/data') 
     all_domains = [item for item in all_items if os.path.isdir(os.path.join('webvoyager_evaluation/data', item))]
-    if domain not in all_domains:
+    if domain not in all_domains and domain != 'all':
         raise ValueError(f"Invalid domain: {domain}, available domains: {all_domains}")
     
-    all_test_files = glob.glob(f"webvoyager_evaluation/data/{domain}/*.json")
-    task_num = len(all_test_files)
-    if end_idx is None:
-        end_idx = task_num - 1
-    
-    test_file_list = all_test_files[start_idx:min(end_idx, task_num)]
-    return test_file_list
+    if domain == 'all':
+        all_test_files = []
+        for domain in all_domains:
+            if domain not in ['test', 'search']:
+                all_test_files.extend(glob.glob(f"webvoyager_evaluation/data/{domain}/*.json"))
+        all_test_files = [item for item in all_test_files if '--' in item]
+    else:
+        all_test_files = glob.glob(f"webvoyager_evaluation/data/{domain}/*.json")
+    return all_test_files
 
 def create_test_file_list_expand_memory(domain: str, start_idx: int = 0, end_idx: int = None) -> list:
     """
     Create a list of test files for a tasks file
     """
     test_file_list = []
-    with open(f"memory_evolution/generated_tasks/generated_tasks/tasks_{domain}.json", 'r') as f:
+    with open(f"memory_evolution/generated_tasks/tasks_{domain}.json", 'r') as f:
         tasks = json.load(f)
     for idx, task in enumerate(tasks):
         config = {
@@ -229,7 +231,7 @@ def create_test_file_list_expand_memory(domain: str, start_idx: int = 0, end_idx
             "site": task['category'],
             "start_url": task['url']
         }
-        config_folder = f"memory_evolution/generated_tasks/{domain}"
+        config_folder = f"memory_evolution/generated_tasks_seperate/{domain}"
         os.makedirs(config_folder, exist_ok=True)
         config_file = f"{config_folder}/tasks_{domain}_{idx}.json"
         if not os.path.exists(config_file):

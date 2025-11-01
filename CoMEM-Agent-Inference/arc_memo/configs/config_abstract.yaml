@@ -1,0 +1,18 @@
+# Configuration for GUI Agent Concept Abstraction
+
+# Input files
+hand_annotations_file: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/abstract_anno/gui/example_annotations.yaml"
+pseudocode_file: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/initial_analysis.json"
+example_concepts: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/abstract_anno/gui/example_concepts.yaml"
+
+# Processing limits
+limit_tasks: null
+
+# Model configuration
+model:
+  server_url: "http://localhost:8000/v1"
+  name: "Qwen/Qwen2.5-VL-7B-Instruct"
+  api_key: "EMPTY"
+
+# Output directory
+output_dir: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output"

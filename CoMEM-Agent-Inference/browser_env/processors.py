@@ -45,6 +45,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
         self.args = args
         self.interaction_coords = None  # Store the current interaction coordinates
         self.viewport_size = {"width": 1280, "height": 720}
+        self.som_id_info = {}
 
     def set_interaction_point(self, x: float, y: float):
         """Set the interaction point coordinates for drawing a red circle"""
@@ -176,7 +177,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
         draw = ImageDraw.Draw(img)
 
         # Load a TTF font with a larger size
-        font_path = "media/SourceCodePro-SemiBold.ttf"
+        font_path = "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/media/SourceCodePro-SemiBold.ttf"
         font_size, padding = 16, 2
         font = ImageFont.truetype(font_path, font_size)
 
@@ -486,7 +487,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
     def get_element_center(self, element_id: str) -> tuple[float, float]:
 
         browser_config = self.browser_config
-        center_x, center_y, width, height = self.som_id_info[element_id]
+        center_x, center_y, width, height = self.som_id_info.get(element_id, (0, 0, 0, 0))
         return (
             center_x / self.viewport_size["width"],
             center_y / self.viewport_size["height"],
@@ -507,7 +508,10 @@ class SimpleImageObservationProcessor(ObservationProcessor):
         self.browser_config = browser_info["config"]
         
         som_bboxes = self.get_page_bboxes(page)
-        screenshot_img = Image.open(BytesIO(screenshot_bytes))
+        try:
+            screenshot_img = Image.open(BytesIO(screenshot_bytes))
+        except:
+            screenshot_img = Image.new('RGB', (1280, 720), color='white')
         try:
             bbox_img, id2center, content_str = self.draw_bounding_boxes(
                 som_bboxes,
@@ -517,6 +521,8 @@ class SimpleImageObservationProcessor(ObservationProcessor):
             self.som_id_info = id2center
             screenshot_som = np.array(bbox_img)
         except Exception as e:
+            self.som_id_info = {}
             return np.array(screenshot_img)
+        
         return screenshot_som
         

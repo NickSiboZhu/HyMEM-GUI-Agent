@@ -32,7 +32,7 @@ def config() -> argparse.Namespace:
     parser.add_argument("--viewport_height", type=int, default=720)
     parser.add_argument("--save_trace_enabled", action="store_true")
     parser.add_argument("--sleep_after_execution", type=float, default=0.0)
-    parser.add_argument("--max_steps", type=int, default=10)
+    parser.add_argument("--max_steps", type=int, default=15)
     parser.add_argument(
         "--imgbin_dir",
         type=str,
@@ -76,8 +76,14 @@ def config() -> argparse.Namespace:
     parser.add_argument("--use_memory", type=bool, default=False)
     parser.add_argument("--use_history", type=bool, default=False)
     parser.add_argument("--use_continuous_memory", type=bool, default=False)
-    parser.add_argument("--faiss_index_path", type=str, default='')
-    parser.add_argument("--similar_num", type=int, default=3)
+    parser.add_argument("--experience_action_suggestions", type=bool, default=False)
+    parser.add_argument("--trajectory_dir", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/webvoyager_memory')
+    parser.add_argument("--state_embedding_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/action_scaling/state_embeddings/webvoyager_memory.npy')
+    # Concept memory configuration
+    parser.add_argument("--use_concept_memory", type=bool, default=False)
+    parser.add_argument("--concept_memory_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/memory.json')
+    parser.add_argument("--faiss_index_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/memory_index/multimodal_3284')
+    parser.add_argument("--similar_num", type=int, default=10)
     parser.add_argument("--bank_size", type=int, default=None)
     parser.add_argument(
         "--max_obs_length",
@@ -87,7 +93,7 @@ def config() -> argparse.Namespace:
     )
     parser.add_argument("--add_history_num", type=int, default=5, 
                        help="Whether to add history actions to the prompt")
-    parser.add_argument("--save_examples_memory", action='store_true', default=True, 
+    parser.add_argument("--save_examples_memory", action='store_true', default=False, 
                        help="Whether to add example memory to the agent")
     parser.add_argument("--instruction_jsons", type=str, nargs='+', default=[], 
                        help="jsons to use for example retrieval")
@@ -100,11 +106,12 @@ def config() -> argparse.Namespace:
     parser.add_argument("--result_dir", type=str, default="")
     
     # Training data collection configuration
-    parser.add_argument("--collect_training_data", action='store_true', default=True,
+    parser.add_argument("--collect_training_data", action='store_true', default=False,
                         help="Enable collection of training data (prompts and responses)")
     parser.add_argument("--training_data_dir", type=str, default="training_data",
                         help="Directory to save training data files")
-    
+    parser.add_argument("--memory_data_dir", type=str, default="/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/expand_memory_organized",
+                        help="Directory to save training data files")
     # Subtask decomposition configuration
     parser.add_argument("--subtask", action='store_true', default=False, 
                        help="Enable subtask decomposition for complex task breakdown")
@@ -130,7 +137,7 @@ def config() -> argparse.Namespace:
     
     args = parser.parse_args()
     args.instruction_path = 'agent/prompts/jsons/p_cot_ground_actree_2s.json'
-    if args.use_continuous_memory:
+    if args.use_continuous_memory and not 'full-sft' in args.model:
         args.model = 'agent-qformer'
     if args.datetime is None:
         datetime = 'test'

@@ -31,6 +31,18 @@ class ChunkRunner:
         
     def chunk_test_files(self, test_files: List[str]) -> List[List[str]]:
         """Split test files into chunks of specified size"""
+        if len(test_files) > 10000:
+            self.chunk_size = 2000
+        elif len(test_files) > 5000:
+            self.chunk_size = 1000
+        elif len(test_files) > 2000:
+            self.chunk_size = 500
+        elif len(test_files) > 1000:
+            self.chunk_size = 250
+        elif len(test_files) > 500:
+            self.chunk_size = 100
+        elif len(test_files) > 200:
+            self.chunk_size = 50
         chunks = []
         for i in range(0, len(test_files), self.chunk_size):
             chunk = test_files[i:i + self.chunk_size]

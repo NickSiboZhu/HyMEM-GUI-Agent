@@ -54,15 +54,20 @@ class DirectTransformersModel:
         self.top_p = kwargs.get('top_p', 0.9)
         self.max_tokens = 10**4
         self.checkpoint_path = kwargs.get('checkpoint_path', model_name)
-        
+        self.args = kwargs.get('args', None)
         # Load processor and tokenizer
         self.processor = AutoProcessor.from_pretrained("Qwen/Qwen2.5-VL-7B-Instruct", use_fast=True)
         self.tokenizer = self.processor.tokenizer
         
         # Import the custom model class
-        path = 'CoMEM-Agent/CoMEM-Agent-train'
+        path = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-train'
         sys.path.append(path)
-        from src_agent.training.qwenVL_inference import Qwen2_5_VLForConditionalGeneration_new
+        if 'full-sft' in self.args.model:
+            print('Using full-sft model')
+            from src_agent.training.qwenVL_inference_full_sft import Qwen2_5_VLForConditionalGeneration_new
+        else:
+            print('Using normal model')
+            from src_agent.training.qwenVL_inference import Qwen2_5_VLForConditionalGeneration_new
         self.model = Qwen2_5_VLForConditionalGeneration_new.from_pretrained(
             self.checkpoint_path,
             torch_dtype=torch.bfloat16,
@@ -241,11 +246,15 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
     
     model_name_map = {
         'qwen2.5-vl': 'Qwen/Qwen2.5-VL-7B-Instruct',
+        # 'qwen2.5-vl': 'qwen/qwen-2.5-vl-7b-instruct',
         'qwen2-vl': 'Qwen/Qwen2-VL-7B-Instruct',
+        'qwen3-vl':  'qwen/qwen3-vl-8b-instruct',
         'ui-tars': 'ByteDance-Seed/UI-TARS-1.5-7B',
+        # 'ui-tars': 'bytedance/ui-tars-1.5-7b',
         'websight': 'WenyiWU0111//websight-7B_combined',
         'cogagent': 'zai-org/cogagent-9b-20241220',
         'qwen2.5-vl-32b': 'Qwen/Qwen2.5-VL-32B-Instruct',
+        # 'qwen2.5-vl-32b': 'qwen/qwen2.5-vl-32b-instruct',
         'fuyu': 'adept/fuyu-8b',
         'gemini': 'google/gemini-2.5-pro',
         'claude': 'anthropic/claude-sonnet-4',
@@ -266,7 +275,9 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
 
     model_name_ = model_name_map.get(model_name, model_name)
     server_url = model_server_map[model_name]
-    api_key = args.get('open_router_api_key', 'EMPTY')
+    api_key = api_key = getattr(args, 'open_router_api_key', 'EMPTY')
+    # server_url = 'https://openrouter.ai/api/v1'
+    # api_key = ''
     print('model_name', model_name_)
     print('server_url', server_url)
     print('api_key', api_key)
@@ -284,6 +295,8 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
 def create_direct_transformers_model(args: argparse.Namespace, model_name: str = None) -> DirectTransformersModel:
     """Create a direct Transformers model instance"""
     model_name_map = {
+        'agent-qformer-full-sft': 'WenyiWU0111/agent-qformer-sft-qwen-large-memory-5000-merged',
+        'agent-qformer-full-sft-rl': '/home/wenyi/rl_results/train/memory_agent_rl_v1/_actor/agent_rl_state1_60step_safetensors',
         'agent-qformer': 'WenyiWU0111/lora_qformer_test_V4-700_merged',
         'ui-tars': 'WenyiWU0111/lora_qformer_uitars_test_V1-400_merged'
     }
@@ -297,6 +310,7 @@ def create_direct_transformers_model(args: argparse.Namespace, model_name: str =
         checkpoint_path=args.checkpoint_path if hasattr(args, 'checkpoint_path') else model_name,
         temperature=0.1,
         top_p=0.001,
+        args=args,
     )
 
 
@@ -323,8 +337,8 @@ def load_grounding_model_vllm(args: argparse.Namespace):
     grounding_model = create_direct_vllm_model(args, model_name='ui-tars')
     return grounding_model
 
-def load_tool_llm(args: argparse.Namespace) -> DirectVLLMModel:
+def load_tool_llm(args: argparse.Namespace,model_name='qwen2.5-vl') -> DirectVLLMModel:
     """Load tool LLM"""
-    tool_model = create_direct_vllm_model(args, model_name='qwen2.5-vl')
+    tool_model = create_direct_vllm_model(args, model_name=model_name)
     return tool_model
 

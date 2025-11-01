@@ -2,7 +2,7 @@
 import os
 import glob
 
-from agent import construct_agent
+from agent.agent import construct_agent
 from config.argument_parser import config
 
 from MMInA_evaluation.test_runner import TestRunner as MMInATestRunner

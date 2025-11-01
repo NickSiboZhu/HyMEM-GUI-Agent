@@ -1,15 +1,16 @@
 import re
 from .actions import ActionTypes
-
+import PIL.Image as Image
+from io import BytesIO
 
 def get_coords_from_grounding_model(action, element, grounding_model, tokenizer, image):
-    if element == '' or element is None:
-        coords = re.sub(r'[^\d\s,.-]', '', action).strip()
-        coords = re.split(r'[,\s]+', coords)
-        try:
-            return [float(coords[0]), float(coords[1])]
-        except:
-            return [0, 0]
+    # if element == '' or element is None:
+    #     coords = re.sub(r'[^\d\s,.-]', '', action).strip()
+    #     coords = re.split(r'[,\s]+', coords)
+    #     try:
+    #         return [float(coords[0]), float(coords[1])]
+    #     except:
+    #         return [0, 0]
     
     instruct = "You are a grounding model, given the screenshot and the target element description, you need to identify the coordinates of the given element and return them in the format of click(point='<point>x1 y1</point>')."
     query = "Target element description: " + element + "\nWhat's the coordinates of the target element in the screenshot? You should return as click(point='<point>x1 y1</point>')"
@@ -72,6 +73,7 @@ def get_coords_from_grounding_model(action, element, grounding_model, tokenizer,
     return coordinates
 
 
+
 def execute_pixel_action(responses, page, image_processor=None, observation=None, args=None):
     """
     Execute actions using Playwright based on the model's output
@@ -85,6 +87,27 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
     Returns:
         True if actions were executed, "DONE" if finished action was encountered
     """
+    #########
+    MAX_RETRIES = 3
+    id2center = {}
+    
+    for attempt in range(MAX_RETRIES):
+        try:
+            # Take screenshot
+            screenshot_bytes = page.screenshot()
+            som_bboxes = image_processor.get_page_bboxes(page)
+            screenshot_img = Image.open(BytesIO(screenshot_bytes))
+            # Process the screenshot
+            bbox_img, id2center, content_str = image_processor.draw_bounding_boxes(
+                som_bboxes,
+                screenshot_img,
+                viewport_size=image_processor.viewport_size,
+            )
+            # If we reach here without an exception, we succeeded
+            break
+        except Exception as e:
+            print(f"Error on attempt {attempt+1}/{MAX_RETRIES}: {e}")
+    #########################################################
     if isinstance(responses, dict):
         responses = [responses]
 
@@ -126,40 +149,44 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             #     element_id = response.get("element_id", "")
             #     element_center = image_processor.get_element_center(element_id) 
             #     viewport_size = page.viewport_size
-            #     page.mouse.click(element_center[0] * viewport_size["width"], element_center[1] * viewport_size["height"])
+            #     # page.mouse.click(element_center[0] * viewport_size["width"], element_center[1] * viewport_size["height"])
+            #     page.mouse.click(element_center[0], element_center[1])
             #     print(f"Clicked at coordinates {element_center} for element: {description}")
             #     return page
             # except Exception as e:
             #     print(f"Error getting element center: {e}")
             # Must use grounding model to get coordinates
             get_coords = False
-            if args.model == 'websight':
-                pattern = r'<point>(.*?)</point>'
-                matches = re.findall(pattern, coords_str)
-                coords = []
-                for match in matches:
-                    # Split the matched content by whitespace to separate x and y
-                    parts = match.strip().split()
-                    if len(parts) == 2:
-                        try:
-                            x = float(parts[0])
-                            y = float(parts[1])
-                            coords.extend([x, y])
-                            get_coords = True
-                        except:
-                            get_coords = False
-            if not get_coords:
+            try_maximum = 3
+            while not get_coords and try_maximum > 0:
                 if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
                     print(f"Error: grounding_model is required for click action but not available")
                     continue
                 coords = get_coords_from_grounding_model(
                     coords_str, description, args.grounding_model, None, observation.get("image", None)
                 )
-            if coords and len(coords) >= 2:
-                page.mouse.click(coords[0], coords[1])
-                print(f"Clicked at coordinates {coords} for element: {description}")
+                print(f"Coords: {coords}")
+                if coords and len(coords) >= 2:
+                    coords = coords[:2]
+                    closest_item_id, distance = match_coordinates_to_item(coords, id2center, max_distance=50)
+                    if closest_item_id is not None:
+                        element_id = closest_item_id
+                        get_coords = True
+                    else:
+                        try_maximum -= 1
+                else:
+                    print(f"Could not determine coordinates for: {description} Try again...")
+                    try_maximum -= 1
+            if not get_coords:
+                final_coords = coords
+                if len(final_coords) < 2:
+                    final_coords = [0, 0]
             else:
-                print(f"Could not determine coordinates for: {description}")
+                element_center = image_processor.get_element_center(element_id) 
+                viewport_size = page.viewport_size
+                final_coords = (element_center[0] * viewport_size["width"], element_center[1] * viewport_size["height"])
+            page.mouse.click(final_coords[0], final_coords[1])
+            print(f"Clicked at coordinates {final_coords} for element: {description}")
 
         elif action_type == ActionTypes.SELECT:
             # Handle select action
@@ -168,19 +195,37 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             reasoning = response.get("reasoning", "")
             coords_str = response.get("coords", "")
             field_description = f"the selection bar of the dropdown menu, and select {description} from it"
-            if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
-                print(f"Error: grounding_model is required for select action but not available")
-                continue
-                
-            coords = get_coords_from_grounding_model(
-                coords_str, field_description, args.grounding_model, None, observation.get("image", None)
-            )
-            if coords and len(coords) >= 2:
-                # Click at the coordinates first to focus the input field
-                page.mouse.click(coords[0], coords[1])
+            get_coords = False
+            try_maximum = 3
+            while not get_coords and try_maximum > 0:
+                if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
+                    print(f"Error: grounding_model is required for select action but not available")
+                    continue
+                coords = get_coords_from_grounding_model(
+                    coords_str, field_description, args.grounding_model, None, observation.get("image", None)
+                )
+                if coords and len(coords) >= 2:
+                    coords = coords[:2]
+                    closest_item_id, distance = match_coordinates_to_item(coords, id2center, max_distance=50)
+                    if closest_item_id is not None:
+                        element_id = closest_item_id
+                        get_coords = True
+                    else:
+                        print(f"Could not determine coordinates for: {description} Try again...")
+                        try_maximum -= 1
+                else:
+                    print(f"Could not determine coordinates for: {description} Try again...")
+                    try_maximum -= 1
+            if not get_coords:
+                final_coords = coords
+                if len(final_coords) != 2:
+                    final_coords = [0, 0]
             else:
-                print(f"Could not determine coordinates for: {description}")
-            
+                element_center = image_processor.get_element_center(element_id) 
+                viewport_size = page.viewport_size
+                final_coords = (element_center[0] * viewport_size["width"], element_center[1] * viewport_size["height"])
+            page.mouse.click(final_coords[0], final_coords[1])
+            print(f"Clicked at coordinates {final_coords} for element: {description}")
         elif action_type == ActionTypes.TYPE:
             # Handle type action with field description
             # element_id = response.get("element_id", "")
@@ -202,14 +247,12 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 if site_key in page.url:
                     # Format the search URL with the query text
                     target_url = url_template.format(text.replace(' ', '+'))
-                    
                     try:
                         page.goto(target_url)
                         return page
                     except Exception:
                         pass
             else:
-                click_success = False
                 # try:
                 #     element_id = response.get("element_id", "")
                 #     coords = image_processor.get_element_center(element_id) 
@@ -220,74 +263,46 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 # except Exception as e:
                 #     print(f"Error getting element center: {e}")
                 #     # Must use grounding model to get coordinates
-                if args.model == 'websight':
-                    pattern = r'<point>(.*?)</point>'
-                    matches = re.findall(pattern, coords_str)
-                    coords = []
-                    for match in matches:
-                        # Split the matched content by whitespace to separate x and y
-                        parts = match.strip().split()
-                        if len(parts) == 2:
-                            try:
-                                x = float(parts[0])
-                                y = float(parts[1])
-                                coords.extend([x, y])
-                                get_coords = True
-                            except:
-                                get_coords = False
-                if not get_coords:
+                get_coords = False
+                try_maximum = 3
+                while not get_coords and try_maximum > 0:
                     if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
                         print(f"Error: grounding_model is required for type action but not available")
                         continue
-                        
                     coords = get_coords_from_grounding_model(
                         coords_str, field_description, args.grounding_model, None, observation.get("image", None)
                     )
-                if coords and len(coords) >= 2:
-                    # Click at the coordinates first to focus the input field
-                    page.mouse.click(coords[0], coords[1])
-                    click_success = True
+                    if coords and len(coords) >= 2:
+                        coords = coords[:2]
+                        closest_item_id, distance = match_coordinates_to_item(coords, id2center, max_distance=50)
+                        if closest_item_id is not None:
+                            element_id = closest_item_id
+                            get_coords = True
+                        else:
+                            print(f"Could not determine coordinates for: {field_description} Try again...")
+                            try_maximum -= 1
+                    else:
+                        print(f"Could not determine coordinates for: {field_description} Try again...")
+                        try_maximum -= 1
+                if not get_coords:
+                    final_coords = coords
+                    if len(final_coords) != 2:
+                        final_coords = [0, 0]
                 else:
-                    print(f"Could not determine coordinates for field: {field_description}")
-                if click_success:
-                    # Clear the field and type the text
-                    # page.keyboard.press("Control+a")
-                    for _ in range(50):
-                        page.keyboard.press("Delete")
-                    page.keyboard.type(text)
-                    page.keyboard.press("Enter")
-                    page.wait_for_timeout(2000)
-                    print(f"Typed '{text}' at coordinates {coords} for field: {field_description}")
-                else:
-                    print(f"Could not determine coordinates for field: {field_description}")
-                    return page
-        elif action_type == ActionTypes.SELECT:
-            # Handle select action
-            element_id = response.get("element_id", "")
-            description = response.get("description", "")
-            text = response.get("text", "")
-            reasoning = response.get("reasoning", "")
-            coords_str = response.get("coords", "")
-            
-            try:
-                # click the box first
-                element_id = response.get("element_id", "")
-                coords = image_processor.get_element_center(element_id) 
-                viewport_size = page.viewport_size
-                page.mouse.click(coords[0] * viewport_size["width"], coords[1] * viewport_size["height"])
-                print(f"Clicked at coordinates {coords} for element: {description}")
-                # then select the text
-                coords = get_coords_from_grounding_model(
-                    coords_str, description, args.grounding_model, None, observation.get("image", None)
-                )
-                if coords and len(coords) >= 2:
-                    # Click at the coordinates first to focus the input field
-                    page.mouse.click(coords[0], coords[1])
-                else:
-                    print(f"Could not determine coordinates for field: {description}")
-            except Exception as e:
-                print(f"Error getting element center: {e}")
-                return page
+                    element_center = image_processor.get_element_center(element_id) 
+                    viewport_size = page.viewport_size
+                    final_coords = (element_center[0] * viewport_size["width"], element_center[1] * viewport_size["height"])
+                page.mouse.click(final_coords[0], final_coords[1])
+                print(f"Clicked at coordinates {final_coords} for element: {field_description}")
+                # Clear the field and type the text
+                # page.keyboard.press("Control+a")
+                for _ in range(50):
+                    page.keyboard.press("Delete")
+                page.keyboard.type(text)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(2000)
+                print(f"Typed '{text}' at coordinates {coords} for field: {field_description}")
+                
         elif action_type == ActionTypes.SCROLL:
             # Handle scroll action
             direction = response.get("direction", "down")
@@ -362,12 +377,74 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             
     return page
 
+def match_coordinates_to_item(coords, id2center, max_distance=None, consider_inside_first=True):
+    """
+    Match coordinates (x, y) to the nearest item in id2center.
+    
+    Args:
+        coords (tuple): The (x, y) coordinates to match.
+        id2center (dict): Dictionary mapping IDs to (center_x, center_y, width, height).
+        max_distance (float, optional): Maximum distance for a match. If None, no limit.
+        consider_inside_first (bool): If True, prioritize items that contain the point.
+        
+    Returns:
+        tuple: (item_id, distance) of the closest item, or (None, None) if no match within max_distance.
+    """
+    x, y = coords[0], coords[1]
+    closest_id = None
+    min_distance = float('inf')
+    
+    # First check if the point is inside any bounding box
+    inside_items = []
+    if consider_inside_first:
+        for item_id, (center_x, center_y, width, height) in id2center.items():
+            half_width = width / 2
+            half_height = height / 2
+            
+            # Check if point is inside this bounding box
+            if (center_x - half_width <= x <= center_x + half_width and 
+                center_y - half_height <= y <= center_y + half_height):
+                inside_items.append((item_id, 0))  # Distance is 0 when inside
+    
+    # If point is inside one or more boxes, return the one with smallest area
+    if inside_items:
+        if len(inside_items) == 1:
+            return inside_items[0]  # Return the only item containing the point
+        else:
+            # If multiple boxes contain the point, return the smallest one
+            smallest_area = float('inf')
+            smallest_id = None
+            for item_id, _ in inside_items:
+                _, _, width, height = id2center[item_id]
+                area = width * height
+                if area < smallest_area:
+                    smallest_area = area
+                    smallest_id = item_id
+            return smallest_id, 0
+    
+    # If point isn't inside any box, find the closest box by Euclidean distance
+    for item_id, (center_x, center_y, width, height) in id2center.items():
+        # Calculate the closest point on the box to the given coordinates
+        closest_x = max(center_x - width/2, min(x, center_x + width/2))
+        closest_y = max(center_y - height/2, min(y, center_y + height/2))
+        
+        # Calculate distance to the closest point
+        distance = ((x - closest_x) ** 2 + (y - closest_y) ** 2) ** 0.5
+        
+        if distance < min_distance:
+            min_distance = distance
+            closest_id = item_id
+    
+    if max_distance is not None and min_distance > max_distance:
+        print(f"No item found within max distance: {max_distance}")
+        return None, None
+    
+    return closest_id, min_distance
+
 
 def get_action_description(action) -> str:
     """Generate the text version of the predicted actions to store in action history for prompt use.
     Updated to work with the new action structure and ActionTypes enum."""
-
-    from .actions import ActionTypes
 
     action_type = action.get("action_type", "unknown")
     

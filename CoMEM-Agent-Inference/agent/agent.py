@@ -26,6 +26,9 @@ from tools.gui_tools import ClickTool, TypeTool, ScrollTool, WaitTool, StopTool,
 from tools.analysis_tools import MapSearchTool, ContentAnalyzerTool
 from tools.web_search_tools import WebSearchTool
 
+from arc_memo.concept_mem.concept import ConceptMemory
+from arc_memo.concept_mem.select_simple import ConceptSelector, render_concepts_as_suggestions
+
 
 def resize_image_base64(base64_string: str) -> str:
     """Simple image resize to reduce token count"""
@@ -78,6 +81,7 @@ class FunctionCallAgent:
         print('*'*50, 'function_map', '*'*50)
         
         training_data_dir = getattr(args, 'training_data_dir', 'training_data')
+        memory_data_dir = getattr(args, 'memory_data_dir', 'training_data')
         # Initialize training data collector if enabled
         if hasattr(args, 'collect_training_data') and args.collect_training_data:
             from utils.training_data_collector import TrainingDataCollector, get_collector, set_collector
@@ -100,12 +104,30 @@ class FunctionCallAgent:
             # Check if there's a saved index path
             faiss_index_path = getattr(args, 'faiss_index_path', None)
             print(f"Initializing Memory system (multimodal: {multimodal})...")
-            self.memory = Memory(training_data_path=training_data_dir, multimodal=multimodal, faiss_index_path=faiss_index_path, agent=self, bank_size=args.bank_size)
+            self.memory = Memory(training_data_path=memory_data_dir, multimodal=multimodal, faiss_index_path=faiss_index_path, agent=self, bank_size=args.bank_size)
             print("Memory system initialized successfully")
             self.experience_memory = None
             self.experience_texts, self.experience_images, self.file_id_list = None, None, None
         else:
             self.memory = None
+            
+        # Initialize experience action suggestions if enabled
+        if self.args.experience_action_suggestions:
+            from action_scaling.trajectory_analyzer import TrajectoryAnalyzer
+            self.trajectory_analyzer = TrajectoryAnalyzer(trajectory_dir=args.trajectory_dir, state_embedding_path=args.state_embedding_path, tool_llm=self.tool_llm)
+            if args.state_embedding_path is None:
+                self.trajectory_analyzer.compute_state_embeddings()
+        else:
+            self.trajectory_analyzer = None
+            
+        # Initialize concept memory if enabled
+        if self.args.use_concept_memory:
+            self.concept_memory = ConceptMemory()
+            self.concept_memory.load_from_file(args.concept_memory_path)
+            self.selector = ConceptSelector()
+            self.selector.precompute_cue_embeddings(self.concept_memory)
+        else:
+            self.concept_memory, self.selector = None, None
         
         # Store analysis results and map search context for next steps
         self.last_analysis_result = None
@@ -303,6 +325,33 @@ class FunctionCallAgent:
         recent_obs = trajectory[0]
         return recent_obs['observation']['image']
     
+    def _generate_action_history_summary(self, action_history: List[str], trajectory: Trajectory) -> Optional[str]:
+        """Generate a summary and reflection on the last 5 actions using tool LLM."""
+        if not action_history or not self.tool_llm or not trajectory:
+            return None
+        recent_obs = [i['observation']['image'] for i in trajectory if 'observation' in i][-5:]
+        recent_actions = action_history[-5:]
+        # Create prompt for action history analysis
+        
+        prompt = f"""You are an expert GUI automation analyst. You will be given the recent screenshots of the pages and the corresponding actions taken by an agent. Analyze the following recent actions taken by an agent and provide a concise summary and reflection.
+Please provide:
+1. A brief summary of what the agent has been trying to accomplish
+2. Key patterns or issues you notice in the action sequence
+3. Any repeated actions that suggest the current approach isn't working
+
+Format your response as a short paragraph within 3 sentences. Keep it concise but actionable. Focus on helping the agent avoid repeating failed patterns and choose better next actions."""
+        messages = [{'role': 'system', 'content': prompt}]
+        for obs, action in zip(recent_obs, recent_actions):
+            messages.append(
+                {'role': 'user', 'content': [
+                    {"type": "text", "text": "The following is the screenshot: "},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{obs}"}},
+                    {"type": "text", "text": "The following is the corresponding action: " + action}
+                ]
+            })
+        response, _, _ = self.tool_llm.chat(messages=messages, stream=False)
+        return response.content
+    
     def _prepare_messages(self, trajectory: Trajectory, intent: str, meta_data: Dict[str, Any]) -> List[Dict]:
         """Prepare messages for the LLM with ReAct context"""
         messages = []
@@ -383,6 +432,41 @@ class FunctionCallAgent:
             self.last_page_goto_result = None
             self.last_page_goto_name = None
         
+        # Add action history
+        if meta_data and 'action_history' in meta_data:
+            if self.args.use_history:
+                action_history = meta_data['action_history']
+                history_summary = self._generate_action_history_summary(action_history, trajectory)
+                if history_summary:
+                    meta_data['step_history_reflection'] = history_summary
+                    messages.append({
+                        'role': 'user',
+                        'content': history_summary
+                    })
+            action_number_left = getattr(self.args, 'max_steps', 15) - len(meta_data['action_history'])
+            if action_number_left > 0:
+                messages.append({
+                    'role': 'user',
+                    'content': f"ACTION NUMBER LEFT: You have **{action_number_left} actions left**, You MUST finish the task within the remaining actions! If the left action number is 1, YOU MUST yield the STOP action and provide the answer!"
+                })
+                
+        # Add experience action suggestions
+        if self.args.experience_action_suggestions:
+            experience_action_suggestions = self.trajectory_analyzer.get_action_recommendations( f"data:image/png;base64,{trajectory[-1]['observation']['image']}")
+            meta_data['experience_action_suggestions'] = experience_action_suggestions
+            messages.append({'role': 'user','content': [
+                {"type": "text", "text": "The following is the experience action suggestions based on the current state: "},
+                {"type": "text", "text": experience_action_suggestions}
+            ]})
+        if self.args.use_concept_memory:
+            # Temperary use task query to retrieve conncept, can be updated dynamically
+            concept_suggestions = self.selector.select_concepts(intent, self.concept_memory, top_k=5)
+            concept_suggestions = render_concepts_as_suggestions(self.concept_memory, concept_suggestions)
+            meta_data['concept_suggestions'] = concept_suggestions
+            messages.append({'role': 'user','content': [
+                {"type": "text", "text": "The following are some suggestions based on the current task: "},
+                {"type": "text", "text": concept_suggestions}
+            ]})
         # Add recent trajectory information
         if trajectory:
             recent_obs = trajectory[-1]
@@ -395,49 +479,18 @@ class FunctionCallAgent:
                     messages.append({
                         'role': 'user',
                         'content': [
+                            {"type": "text", "text": "The following is the current page description and screenshot: " + page_description},
                             {
                                 "type": "image_url",
                                 "image_url": {
                                     "url": f"data:image/png;base64,{obs['image']}"
                                 }
-                            },
-                            {"type": "text", "text": page_description}
+                            } 
                         ]
                     })
-        # Add action history
-        if meta_data and 'action_history' in meta_data:
-            if self.args.use_history:
-                action_history = meta_data['action_history'][-5:]  # Last 5 actions
-                history_text = ""
-                if action_history:
-                    history_text += "**Recent Actions:**\n" + "\n".join(
-                        f"{i+1}. {action}" for i, action in enumerate(action_history))
-                if history_text:
-                    history_text += "\n\n **Please carefully check the LOGIC of your previous actions and reasoning process! DO NOT REPEAT previous action sequences! If you observe repeat in your previous actions, the repeated action is WRONG and DOES NOT WORK! DO ADJUST your action choice at this time!**"
-                    messages.append({
-                        'role': 'user',
-                        'content': history_text
-                    })
-            action_number_left = getattr(self.args, 'max_steps', 15) - len(meta_data['action_history'])
-            if action_number_left > 0:
-                messages.append({
-                    'role': 'user',
-                    'content': f"ACTION NUMBER LEFT: You have **{action_number_left} actions left**, You MUST finish the task within the remaining actions! If the left action number is 1, YOU MUST yield the STOP action and provide the answer!"
-                })
         messages.append({
             'role': 'user',
-            'content': f"""**Current task:** {current_task}
-
-IMPORTANT REMINDERS:
-- Please specify the number label of the item you want to interact with, in the description of the action.
-- Don't repeat the same action multiple times - try different approaches if something doesn't work
-- If your previous action is type, then you must click related pages or scroll pages to find the information you need.
-- Pay attention to images, for many questions about the shape, color, location, etc., you can answer according to the images.
-- If the current search term yields no results, you must adjust your search term and try again.
-- You must provide an answer within the remaining steps.
-- Only output one action at a time, do not output multiple actions at once
-
-What would you like to do next?"""})
+            'content': open("agent/prompts/reminders.txt", "r").read() + f"""**Current task:** {current_task}\nWhat would you like to do next?"""})
         
         return messages, meta_data
     

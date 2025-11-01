@@ -9,6 +9,8 @@ from transformers.cache_utils import DynamicCache
 from torch.nn import CrossEntropyLoss
 from transformers.utils import logging
 import numpy as np
+import sys 
+sys.path.insert(0, '/home/wenyi/CoMEM-Agent/CoMEM-Agent-train/src_agent/training')
 from qformer import QFormer
 from transformers import AutoTokenizer
 logger = logging.get_logger(__name__)
