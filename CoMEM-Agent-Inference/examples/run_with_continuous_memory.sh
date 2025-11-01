@@ -1,0 +1,14 @@
+#!/bin/bash
+# Example: Run evaluation with multimodal continuous memory enabled
+
+./run_baseline.sh \
+    --eval_type webvoyager \
+    --domain test \
+    --model qwen2.5-vl \
+    --max_steps 15 \
+    --use_memory \
+    --use_continuous_memory \
+    # --collect_training_data
+    #--model ui-tars \
+    # --checkpoint_path WenyiWU0111/lora_qformer_uitars_test_V1-400_merged
+
