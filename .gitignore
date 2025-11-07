@@ -157,7 +157,6 @@ logs/
 *.csv
 *.json
 *.jsonl
-*.txt
 data/
 datasets/
 
@@ -178,6 +177,7 @@ training_data/
 memory/memory_index/
 
 log_files/
+videos/
 *similar_states_*.html
 *.faiss 
 *.embeddings.npy

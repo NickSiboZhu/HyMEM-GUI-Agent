@@ -76,12 +76,15 @@ def config() -> argparse.Namespace:
     parser.add_argument("--use_memory", type=bool, default=False)
     parser.add_argument("--use_history", type=bool, default=False)
     parser.add_argument("--use_continuous_memory", type=bool, default=False)
+    # Action Scaling Suggestion configuration
     parser.add_argument("--experience_action_suggestions", type=bool, default=False)
     parser.add_argument("--trajectory_dir", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/webvoyager_memory')
     parser.add_argument("--state_embedding_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/action_scaling/state_embeddings/webvoyager_memory.npy')
     # Concept memory configuration
     parser.add_argument("--use_concept_memory", type=bool, default=False)
     parser.add_argument("--concept_memory_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/memory.json')
+    # Implicit World Model configuration
+    parser.add_argument("--use_implicit_world_model", type=bool, default=False)
     parser.add_argument("--faiss_index_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/memory_index/multimodal_3284')
     parser.add_argument("--similar_num", type=int, default=10)
     parser.add_argument("--bank_size", type=int, default=None)

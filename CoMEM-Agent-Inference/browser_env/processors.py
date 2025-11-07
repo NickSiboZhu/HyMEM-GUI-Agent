@@ -10,6 +10,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from PIL import ImageFont
 from io import StringIO
+from pathlib import Path
+import os
 
 from .utils import Observation, png_bytes_to_numpy, BrowserConfig, BrowserInfo
 
@@ -177,7 +179,8 @@ class SimpleImageObservationProcessor(ObservationProcessor):
         draw = ImageDraw.Draw(img)
 
         # Load a TTF font with a larger size
-        font_path = "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/media/SourceCodePro-SemiBold.ttf"
+        current_dir = Path(__file__).parent.parent
+        font_path = os.path.join(current_dir, "media", "SourceCodePro-SemiBold.ttf")
         font_size, padding = 16, 2
         font = ImageFont.truetype(font_path, font_size)
 

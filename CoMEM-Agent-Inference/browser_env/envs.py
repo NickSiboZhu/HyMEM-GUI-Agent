@@ -403,10 +403,16 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
             {"role": "system", "content": "You are a helpful assistant. You are given an old image and a new image, the first one is the screenshot before the action is executed, the second one is the screenshot after the action is executed. You need to check if the action is successful by comparing the old image and the new image. If the action is successful, you should return 'yes' and provide the reasoning for your answer. If the action is failed, you should return 'no' and provide the reasoning for your answer. Please follow the format as Reasoning: <reasoning> Answer: <answer>"},
             {"role": "user", "content": [{"type": "text", "text": "Is the action successful? The action is: " + action_str}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{old_image_bs64}"}}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{new_image_bs64}"}}]}
         ]
-        response, _, _ = tool_llm.chat(messages=messages)
-        reasoning = response.content.split("Reasoning:")[1].split("Answer:")[0].strip()
-        answer = response.content.split("Answer:")[1].strip()
-        if "yes" in answer.lower():
-            return True, reasoning
-        else:
-            return False, reasoning
+        for i in range(3):
+            try:
+                response, _, _ = tool_llm.chat(messages=messages)
+                reasoning = response.content.split("Reasoning:")[1].split("Answer:")[0].strip()
+                answer = response.content.split("Answer:")[1].strip()
+                if "yes" in answer.lower():
+                    return True, reasoning
+                else:
+                    return False, reasoning
+            except Exception as e:
+                time.sleep(1)
+                continue
+        return False, ''

@@ -5,13 +5,14 @@ import time
 from typing import Dict, Any, List, Optional
 import sys
 from urllib.parse import urljoin
-sys.path.insert(0, 'GUI-Agent')
 from bs4 import BeautifulSoup
 import requests
 from PIL import Image
 import io
 import base64
 import torch
+import asyncio
+from crawl4ai import AsyncWebCrawler
 from .helpers import safe_download_image
 from utils.training_data_collector import get_collector
 
@@ -38,13 +39,30 @@ class PageParserTool:
         try:
             # Get the current page URL
             url = page.url
-            from qwen_agent.tools.web_extractor import SimpleDocParser
-            # Use SimpleDocParser directly like web_extractor
-            parsed_web = SimpleDocParser().call({'url': url})
+            # Use AsyncWebCrawler like in evaluator.py
+            # Check if we're already in an event loop
+            try:
+                loop = asyncio.get_running_loop()
+                # We're in an event loop, use loop.run_until_complete
+                parsed_web = asyncio.get_event_loop().run_until_complete(
+                    self._get_page_content_async(url)
+                )
+            except RuntimeError:
+                # No running event loop, we can use asyncio.run()
+                parsed_web = asyncio.run(self._get_page_content_async(url))
             return parsed_web
             
         except Exception as e:
             return f"Error in page parser tool: {str(e)}"
+    
+    async def _get_page_content_async(self, url: str) -> str:
+        """Async helper method to get page content"""
+        try:
+            async with AsyncWebCrawler() as crawler:
+                result = await crawler.arun(url=url)
+            return result.markdown
+        except Exception as e:
+            return f"Error getting page content: {str(e)}"
 
 
 class ImageCheckerTool:
@@ -504,14 +522,21 @@ class ContentAnalyzerTool:
             self.llm = config['llm']
     
     def _parse_page_content(self, page, query: str = "") -> str:
-        """Internal method to parse page content using SimpleDocParser and LLM summarization"""
+        """Internal method to parse page content using AsyncWebCrawler and LLM summarization"""
         # Try primary parser first
         try:
             # Get the current page URL
             url = page.url
-            from qwen_agent.tools.web_extractor import SimpleDocParser
-            # Use SimpleDocParser to extract content
-            parsed_web = SimpleDocParser().call({'url': url})
+            # Check if we're already in an event loop
+            try:
+                loop = asyncio.get_running_loop()
+                # We're in an event loop, use loop.run_until_complete
+                parsed_web = asyncio.get_event_loop().run_until_complete(
+                    self._get_page_content_async(url)
+                )
+            except RuntimeError:
+                # No running event loop, we can use asyncio.run()
+                parsed_web = asyncio.run(self._get_page_content_async(url))
         except Exception as e:
             # Fallback: try to get page content directly from Playwright and summarize
             try:
@@ -572,6 +597,15 @@ class ContentAnalyzerTool:
                 return parsed_web[:1000] + "..." if len(parsed_web) > 1000 else parsed_web
             else:
                 return str(parsed_web)[:1000] + "..."
+    
+    async def _get_page_content_async(self, url: str) -> str:
+        """Async helper method to get page content"""
+        try:
+            async with AsyncWebCrawler() as crawler:
+                result = await crawler.arun(url=url)
+            return result.markdown if result.markdown else ""
+        except Exception as e:
+            return f"Error getting page content: {str(e)}"
                     
         
     def _analyze_images(self, page, query: str) -> dict:

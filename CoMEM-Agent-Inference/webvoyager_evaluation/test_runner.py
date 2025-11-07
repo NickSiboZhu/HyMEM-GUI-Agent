@@ -116,10 +116,10 @@ class TestRunner:
         state_info: StateInfo = {"observation": obs, "info": info, "current_url": current_url}
         trajectory.append(state_info)
         print("CURRENT: ", current_url)
-        if 'about:blank' in current_url or info["is_blocked"]:
-            self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
-            return
-        
+        # if 'about:blank' in current_url or info["is_blocked"]:
+        #     self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
+        #     return
+        terminated = False
         meta_data = {"action_history": [],
                      "response_history": []}
         
@@ -229,18 +229,21 @@ class TestRunner:
                         self.logger.info(f"[Subtask {sub_query_idx + 1}] Answer stored: {answer[:100]}...")
                     
                     break
-                try:
-                    done = False
-                    max_retries = 3
-                    for i in range(max_retries):
-                        obs, reasoning, terminated, done, info, current_url = self.env.step(action, observation=obs, old_info=info, tool_llm=self.evaluate_model)
-                        if done:
-                            break
-                        time.sleep(0.1)
-                    if not done:
-                        meta_data['error_message'] = reasoning
-                except Exception as e:
-                    self.logger.error(f"Error in step: {e}")
+                
+                done = False
+                max_retries = 3
+                for i in range(max_retries):
+                    # try:
+                    obs, reasoning, terminated, done, info, current_url = self.env.step(action, observation=obs, old_info=info, tool_llm=self.evaluate_model)
+                    # except Exception as e:
+                    #     self.logger.error(f"Error in step: {e}")
+                    #     time.sleep(0.1)
+                    #     continue
+                    if done:
+                        break
+                    time.sleep(0.1)
+                if not done:
+                    meta_data['error_message'] = reasoning
                 # observation, 0.0, done, truncated, info
                 print("CURRENT: ", current_url)
 
