@@ -126,7 +126,8 @@ def get_unfinished(config_files: List[str], result_dir: str, config_dir: str=Non
     for config_file in config_files:
         with open(config_file, 'r') as f:
             config = json.load(f)
-            task_id = str(config['task_id'])
+            # Handle both formats: MMInA uses 'task_id', WebVoyager uses 'id'
+            task_id = str(config.get('task_id') or config.get('id', ''))
             if task_id not in task_ids:
                 unfinished_configs.append(config_file)
     
