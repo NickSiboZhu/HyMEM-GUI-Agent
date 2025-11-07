@@ -5,6 +5,13 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Union
 import base64
+from PIL import Image
+from io import BytesIO
+import sys
+# import pathlib
+# path = pathlib.Path(__file__).parent.parent.parent.parent
+# sys.path.append(str(path/'WebDreamer'))
+# from simulation_scoring import evaluate_simulation
 
 from browser_env import Trajectory, Action
 from browser_env.actions import ActionTypes
@@ -287,6 +294,61 @@ Available tools:
         system_prompt = system_prompt.format(experience_memory=self.experience_memory, tools_section=tools_section)
         return system_prompt
 
+    def _generate_k_candidate_actions(self, messages: List[Dict], k: int) -> str:
+        """Generate k candidate actions by asking LLM to generate multiple actions"""
+        k_generation_message = {
+            'role': 'user',
+            'content': f"Generate {k} different possible actions you could take next. Each action should be distinct and reasonable. For each action, provide a function_call in the standard format with name and arguments. Seperate each action by ';'."
+        }
+        k_messages = messages + [k_generation_message]
+        actions = []
+        while len(actions) < k:
+            responses, _, _ = self.llm.chat(messages=k_messages, stream=False)
+            actions = responses.content.split(';')
+            actions = [action for action in actions if action != '']
+        return actions
+
+    def _self_refine_actions(self, candidate_actions: List[str], intent: str, current_observation: str) -> List[str]:
+        """Self-refine actions to remove low quality ones"""
+        if not candidate_actions:
+            return []
+        
+        refinement_prompt = f"""You are evaluating {len(candidate_actions)} candidate actions for the task: {intent}
+
+For each action, determine if it is:
+1. Relevant to the task
+2. Feasible given the current state
+3. Not redundant or low quality
+
+Actions to evaluate:
+"""
+        for i, action in enumerate(candidate_actions):
+            refinement_prompt += f"\n{i+1}. {action}\n"
+
+        refinement_prompt += "\n\nReturn a list of indices (0-indexed) of actions that should be KEPT (high quality actions). Only keep actions that are clearly relevant, feasible, and high quality."
+
+        messages = [
+            {'role': 'system', 'content': 'You are an expert at evaluating action quality. Return only a list of indices.'},
+            {'role': 'user', 'content': [
+                {"type": "text", "text": "Current observation:"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{current_observation}"}},
+                {'type': 'text', 'text': refinement_prompt}]}
+        ]
+        
+        response, _, _ = self.tool_llm.chat(messages=messages, stream=False)
+        content = response.content.strip()
+        
+        kept_indices = []
+        if content.startswith('[') and content.endswith(']'):
+            kept_indices = json.loads(content)
+        else:
+            import re
+            matches = re.findall(r'\d+', content)
+            kept_indices = [int(m) for m in matches]
+        
+        refined_actions = [candidate_actions[i] for i in kept_indices if 0 <= i < len(candidate_actions)]
+        return refined_actions if refined_actions else candidate_actions
+
     def next_action_custom(
         self,
         trajectory: Trajectory,
@@ -300,6 +362,53 @@ Available tools:
         # Prepare messages for the LLM
         messages, meta_data = self._prepare_messages(trajectory, intent, meta_data)
         
+        use_implicit_world_model = getattr(self.args, 'use_implicit_world_model', False)
+        use_implicit_world_model = False
+        # if use_implicit_world_model:
+        #     k = getattr(self.args, 'implicit_world_model_k', 3)
+        #     for obs_data in trajectory:
+        #         if isinstance(obs_data, dict) and 'observation' in obs_data:
+        #             image_b64 = obs_data['observation'].get('image', '')
+        #     candidate_actions = self._generate_k_candidate_actions(messages, k)
+        #     print('*'*50, 'candidate actions', '*'*50)
+        #     print(len(candidate_actions))
+        #     print(candidate_actions)
+        #     print('*'*50, 'candidate actions', '*'*50)
+        #     # refined_actions = self._self_refine_actions(candidate_actions, intent, image_b64)
+        #     # print('*'*50, 'refined actions', '*'*50)
+        #     # print(len(refined_actions))
+        #     # print(refined_actions)
+        #     # print('*'*50, 'refined actions', '*'*50)
+        #     refined_actions = candidate_actions
+        #     if refined_actions and isinstance(refined_actions, list):
+        #         screenshots_pil = [Image.open(BytesIO(base64.b64decode(image_b64)))]
+        #         actions_history = meta_data.get('action_history', [])
+        #         current_url = meta_data.get('url', '')
+                
+        #         scores, all_simulations = evaluate_simulation(
+        #             screenshots_pil,
+        #             actions_history,
+        #             intent,
+        #             current_url,
+        #             refined_actions
+        #         )
+                
+        #         if scores:
+        #             best_action_description = max(scores.items(), key=lambda x: x[1])[0]
+        #             best_action_idx = refined_actions.index(best_action_description) if best_action_description in refined_actions else 0
+        #         else:
+        #             best_action_idx = 0
+        #         selected_action = refined_actions[best_action_idx]
+        #         action = self._process_response(selected_action, trajectory, meta_data.get('page'), intent)
+        #         meta_data['response_history'].append(selected_action)
+        #         meta_data['candidate_actions_scores'] = str(scores)
+        #         print('*'*50, 'implicit world model scores', '*'*50)
+        #         print(scores)
+        #         print('*'*50, 'selected action', '*'*50)
+        #         print(selected_action)
+                
+        #         return (action, meta_data)
+        
         if self.args.use_continuous_memory and self.memory is not None:
             responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False, 
                                         experience_texts=self.experience_texts, experience_images=self.experience_images,
@@ -312,18 +421,16 @@ Available tools:
         meta_data['original_responses'] = responses
         if self.training_collector:
             self.llm.save_conversation(messages, responses.content)
-        if not isinstance(responses, list):
-            responses = [responses]
         print('*'*50, 'responses', '*'*50)
-        print(responses[0].content)
+        print(responses.content)
         print('*'*50, 'responses', '*'*50)
-        meta_data['response_history'].extend([response.content for response in responses])
+        meta_data['response_history'].append(responses.content)
                 
         # Extract page if available in meta_data or elsewhere; pass explicitly
         page_for_tools = meta_data.get('page')
             
         # Process the response
-        action = self._process_response(responses, trajectory, page_for_tools, intent)
+        action = self._process_response(responses.content, trajectory, page_for_tools, intent)
         print('*'*50, 'action', '*'*50)
         print(action)
         print('*'*50, 'action', '*'*50)
@@ -344,7 +451,7 @@ Available tools:
         recent_obs = trajectory[0]
         return recent_obs['observation']['image']
     
-    def _generate_action_history_summary(self, action_history: List[str], trajectory: Trajectory) -> Optional[str]:
+    def _generate_action_history_summary(self, intent: str, action_history: List[str], trajectory: Trajectory) -> Optional[str]:
         """Generate a summary and reflection on the last 5 actions using tool LLM."""
         if not action_history or not self.tool_llm or not trajectory:
             return None
@@ -352,17 +459,18 @@ Available tools:
         recent_actions = action_history[-5:]
         # Create prompt for action history analysis
         
-        prompt = f"""You are an expert GUI automation analyst. You will be given the recent screenshots of the pages and the corresponding actions taken by an agent. Analyze the following recent actions taken by an agent and provide a concise summary and reflection.
+        prompt = f"""You are an expert GUI automation analyst. You will be given the task for the agent to accomplish, the recent screenshots of the pages and the corresponding actions taken by an agent. Analyze the following recent actions taken by an agent and provide a concise summary and reflection.
 Please provide:
 1. A brief summary of what the agent has been trying to accomplish
-2. Key patterns or issues you notice in the action sequence
-3. Any repeated actions that suggest the current approach isn't working
+2. Any repeated actions that suggest the current approach isn't working
+3. Whether the agent has finished the task, and if not, why.
 
 Format your response as a short paragraph within 3 sentences. Keep it concise but actionable. Focus on helping the agent avoid repeating failed patterns and choose better next actions."""
         messages = [{'role': 'system', 'content': prompt}]
         for obs, action in zip(recent_obs, recent_actions):
             messages.append(
                 {'role': 'user', 'content': [
+                    {"type": "text", "text": "The following is the task for the agent to accomplish: " + intent},
                     {"type": "text", "text": "The following is the screenshot: "},
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{obs}"}},
                     {"type": "text", "text": "The following is the corresponding action: " + action}
@@ -518,15 +626,26 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
         
         return messages, meta_data
     
-    def _process_response(self, responses: List[Dict], trajectory: Trajectory, page: Optional[Any] = None, intent: Optional[str] = None) -> Action:
+    def _process_response(self, response: str, trajectory: Trajectory, page: Optional[Any] = None, intent: Optional[str] = None) -> Action:
         """Process the LLM response and convert to Action"""
         manual_action = getattr(self.args, 'manual_action', False)
-        for response in responses:
-            if not manual_action:
-                response = parse_action_json(response.content)
+        if not manual_action:
+            # ############### Case for UI-Ins-7B ###############
+            # if '<think>' in response and '</think>' in response:
+            #     # Find positions
+            #     first_end_think = response.find('</think>')
+            #     second_start_think = response.find('<think>', first_end_think)
+            #     # Extract content between first </think> and second <think>
+            #     if first_end_think != -1 and second_start_think != -1:
+            #         response = response[first_end_think + len('</think>'):second_start_think].strip()
+            #     # Handle case where there's no second <think>
+            #     elif first_end_think != -1:
+            #         response = response[first_end_think + len('</think>'):].strip()
+            # ############### Case for UI-Ins-7B ###############
+            parsed_response = parse_action_json(response)
             try:
-                func_name = response['function_call']['name']
-                func_args = response['function_call']['arguments']
+                func_name = parsed_response['function_call']['name']
+                func_args = parsed_response['function_call']['arguments']
                 
                 # Handle different function calls using the actions module
                 if func_name == 'click':
@@ -672,19 +791,15 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                             seconds=1.0,
                             reasoning=f"Web search completed. Search results will be available for the next step."
                         )
-
             except Exception as e:
                 print('*'*50, 'no function call', '*'*50)
         # If no function call, try to parse natural language responses
-        for response in responses:
-            content = response.content
-            print(f"Parsing natural language content: {content}")
-            
-            # If pattern matching fails, use LLM to parse the content
-            action = self._parse_natural_language_with_llm(content, page)
-            if action and action.get('action_type') != ActionTypes.NONE:
-                print(f"Successfully parsed natural language action with LLM: {action}")
-                return action
+        print(f"Parsing natural language content: {response}")
+        # If pattern matching fails, use LLM to parse the content
+        action = self._parse_natural_language_with_llm(response, page)
+        if action and action.get('action_type') != ActionTypes.NONE:
+            print(f"Successfully parsed natural language action with LLM: {action}")
+            return action
         
         # If no function call and no natural language action found, return none action
         action = create_none_action()
@@ -793,6 +908,7 @@ IMPORTANT:
 1. If the content indicates that a task is complete or provides a final answer, use action_type "stop" with the answer.
 2. Ensure all key-value pairs are on separate lines.
 3. Values should not contain extra quotes.
+4. If there are multiple actions, only output the first action.
 
 REMEMBER: Output ONLY valid key-value pairs, nothing else."""
 

@@ -35,6 +35,7 @@ class DirectVLLMModel:
             "temperature": kwargs.get('temperature', self.temperature),
             "top_p": kwargs.get('top_p', self.top_p),
             "max_tokens": kwargs.get('max_tokens', self.max_tokens),
+            "n": kwargs.get('n', 1),
         }
         
         # Call the model
@@ -251,7 +252,9 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         'qwen3-vl':  'qwen/qwen3-vl-8b-instruct',
         'ui-tars': 'ByteDance-Seed/UI-TARS-1.5-7B',
         # 'ui-tars': 'bytedance/ui-tars-1.5-7b',
-        'websight': 'WenyiWU0111//websight-7B_combined',
+        'ui-ins-7b': 'Tongyi-MiA/UI-Ins-7B',
+        'ui-ins-32b': 'Tongyi-MiA/UI-Ins-32B',
+        'websight': 'WenyiWU0111/websight-7B_combined',
         'cogagent': 'zai-org/cogagent-9b-20241220',
         'qwen2.5-vl-32b': 'Qwen/Qwen2.5-VL-32B-Instruct',
         # 'qwen2.5-vl-32b': 'qwen/qwen2.5-vl-32b-instruct',
@@ -264,6 +267,8 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         'qwen2.5-vl': 'http://localhost:8000/v1',
         'qwen2-vl': 'http://localhost:8002/v1',
         'websight': 'http://localhost:8002/v1',
+        'ui-ins-7b': 'http://localhost:8006/v1',
+        'ui-ins-32b': 'http://localhost:8005/v1',
         'ui-tars': 'http://localhost:8001/v1',
         'cogagent': 'http://localhost:8002/v1',
         'fuyu': 'http://localhost:8002/v1',
@@ -288,7 +293,7 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         api_key=api_key,
         temperature=0.2,
         top_p=0.9,
-        max_tokens=1024,
+        max_tokens=128,
     )
 
 
@@ -334,7 +339,8 @@ def load_grounding_model_vllm(args: argparse.Namespace):
         Grounding model client
     """
     # Create client with custom base URL pointing to your vLLM server
-    grounding_model = create_direct_vllm_model(args, model_name='ui-tars')
+    # grounding_model = create_direct_vllm_model(args, model_name='ui-tars')
+    grounding_model = create_direct_vllm_model(args, model_name='ui-ins-32b')
     return grounding_model
 
 def load_tool_llm(args: argparse.Namespace,model_name='qwen2.5-vl') -> DirectVLLMModel:

@@ -116,10 +116,10 @@ class TestRunner:
         state_info: StateInfo = {"observation": obs, "info": info, "current_url": current_url}
         trajectory.append(state_info)
         print("CURRENT: ", current_url)
-        if 'about:blank' in current_url or info["is_blocked"]:
-            self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
-            return
-        
+        # if 'about:blank' in current_url or info["is_blocked"]:
+        #     self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
+        #     return
+        terminated = False
         meta_data = {"action_history": [],
                      "response_history": []}
         

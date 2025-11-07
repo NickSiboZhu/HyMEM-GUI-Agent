@@ -205,15 +205,20 @@ def create_test_file_list_webvoyager(domain: str, start_idx: int = 0, end_idx: i
     """
     all_items = os.listdir('webvoyager_evaluation/data') 
     all_domains = [item for item in all_items if os.path.isdir(os.path.join('webvoyager_evaluation/data', item))]
-    if domain not in all_domains and domain != 'all':
-        raise ValueError(f"Invalid domain: {domain}, available domains: {all_domains}")
+    # if domain not in all_domains and domain != 'all':
+    #     raise ValueError(f"Invalid domain: {domain}, available domains: {all_domains}")
     
     if domain == 'all':
         all_test_files = []
+        all_domains = ['Amazon', 'Allrecipes', 'Google_Map', 'Coursera']
         for domain in all_domains:
             if domain not in ['test', 'search']:
                 all_test_files.extend(glob.glob(f"webvoyager_evaluation/data/{domain}/*.json"))
         all_test_files = [item for item in all_test_files if '--' in item]
+    elif domain == 'check':
+        with open('/home/wenyi1/rl_results/train/memory_agent_rl_v1/difficult_set.jsonl', 'r') as f:
+            all_task_ids = [json.loads(line)['task_id'] for line in f]
+        all_test_files = [f"/home/wenyi1/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/results/webvoyager/qwen2.5-vl/test/test/related_queries_level1_V2/{task_id}.json" for task_id in all_task_ids]
     else:
         all_test_files = glob.glob(f"webvoyager_evaluation/data/{domain}/*.json")
     return all_test_files

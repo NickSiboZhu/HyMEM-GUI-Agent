@@ -1,5 +1,7 @@
 import sys
-sys.path.append('/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference')
+import pathlib
+path = pathlib.Path(__file__).parent.parent
+sys.path.append(str(path))
 from agent.llm_config import create_direct_vllm_model
 from evaluator import LLMEvaluator
 import os
