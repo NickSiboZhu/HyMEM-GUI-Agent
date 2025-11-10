@@ -67,10 +67,24 @@ def config() -> argparse.Namespace:
     # Language model configuration
     parser.add_argument("--provider", type=str, default="custom")
     parser.add_argument("--model", type=str, default="qwen2.5-vl")
+    parser.add_argument("--grounding_model_name", type=str, default="ui-ins-7b", help="Model name for grounding (default: ui-ins-7b)")
+    parser.add_argument("--tool_model_name", type=str, default="qwen2.5-vl", help="Model name for tool LLM (default: qwen2.5-vl)")
     parser.add_argument("--loaded_tokenizer", default=None)
     parser.add_argument("--loaded_model", default=None)
     parser.add_argument("--mode", type=str, default="chat")
     parser.add_argument("--context_length", type=int, default=0)
+    # Grounding behavior control
+    parser.add_argument(
+        "--grounding_mode",
+        type=str,
+        default="auto",
+        choices=["auto", "prefer", "force", "off"],
+        help="How to use grounding for pixel actions: "
+             "auto (coords -> id center -> grounding), "
+             "prefer (coords -> grounding -> id center), "
+             "force (always call grounding, fallback to coords/id on failure), "
+             "off (coords -> id center, never call grounding).",
+    )
     parser.add_argument("--max_tokens", type=int, default=500)
     parser.add_argument("--stop_token", type=str, default=None)
     parser.add_argument("--use_memory", type=bool, default=False)

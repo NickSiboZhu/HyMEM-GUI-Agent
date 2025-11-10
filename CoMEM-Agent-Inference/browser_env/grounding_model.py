@@ -1,4 +1,5 @@
 import re
+import json
 import base64
 from io import BytesIO
 from PIL import Image
@@ -12,9 +13,14 @@ def get_coords_from_grounding_model(action, element, grounding_model, tokenizer,
     #     except:
     #         return [0, 0]
     print(f"Grounding model name: {grounding_model.model_name}")
-    if 'ui-ins-32b' in grounding_model.model_name.lower():
-        instruct = """You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.\n\n## Output Format\nReturn a json object with a reasoning process in  tags, a function name and arguments within  XML tags:\n```\n\n...\n\n\n{"name": "grounding", "arguments": }\n\n```\n represents the following item of the action space:\n## Action Space{"action": "click", "coordinate": [x, y]}\nYour task is to accurately locate a UI element based on the instruction. You should first analyze instruction in  tags and finally output the function in  tags."""
-        query = "Click this item: " + element
+    if 'ui-ins' in grounding_model.model_name.lower():
+        # Ask UI-Ins to return ONLY pixel coordinates in [x, y] form
+        instruct = (
+            "You are a GUI grounding model. Given a screenshot and a target element description, "
+            "return ONLY the pixel coordinates of the point to click as a JSON array [x, y]. "
+            "Do not return any other text, labels, or fields."
+        )
+        query = f"Target element description: {element}\nReturn only: [x, y]"
     elif 'ui-tars' in grounding_model.model_name.lower():
         instruct = "You are a grounding model, given the screenshot and the target element description, you need to identify the coordinates of the given element and return them in the format of click(point='<point>x1 y1</point>')."
         query = "Target element description: " + element + "\nWhat's the coordinates of the target element in the screenshot? You should return as click(point='<point>x1 y1</point>')"
@@ -33,14 +39,15 @@ def get_coords_from_grounding_model(action, element, grounding_model, tokenizer,
         
     except Exception as e:
         print(f"Error calling grounding model: {e}")
-        return [0, 0]
+        return None
     
     if 'ui-tars' in grounding_model.model_name.lower():
         coordinates = extract_coordinates_uitars(response_text)
-    elif 'ui-ins-32b' in grounding_model.model_name.lower():
+    elif 'ui-ins' in grounding_model.model_name.lower():
+        # Support both UI-Ins-7B and UI-Ins-32B with tolerant extraction
         coordinates = extract_coordinates_uiins32b(response_text)
     else:
-        coordinates = [0, 0]
+        coordinates = None
     return coordinates
 
 def extract_coordinates_uitars(response_text):
@@ -63,10 +70,87 @@ def extract_coordinates_uitars(response_text):
     return coordinates
 
 def extract_coordinates_uiins32b(response_text):
-    matches = re.findall(r'\[(\d+),\s*(\d+)\]', response_text)
-    if matches:
-        return list(map(int, matches[0]))
-    return [0, 0]
+    """
+    Try multiple patterns to extract pixel coordinates:
+      1) [x, y] or [x1, y1, x2, y2] (bbox → center)
+      2) JSON object containing "coords"/"coordinate": [x, y] or "bbox": [x1,y1,x2,y2] or keys x1,y1,x2,y2
+      3) <point>x y</point> 
+    Returns [x, y] on success, otherwise None.
+    """
+    if not response_text:
+        return None
+    # 1) Try [x1, y1, x2, y2] (bbox) first, then [x, y]
+    m4 = re.search(r'\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]', response_text)
+    if m4:
+        try:
+            x1 = int(m4.group(1)); y1 = int(m4.group(2)); x2 = int(m4.group(3)); y2 = int(m4.group(4))
+            cx = int(round((x1 + x2) / 2))
+            cy = int(round((y1 + y2) / 2))
+            return [cx, cy]
+        except Exception:
+            pass
+    m = re.search(r'\[\s*(\d+)\s*,\s*(\d+)\s*\]', response_text)
+    if m:
+        try:
+            return [int(m.group(1)), int(m.group(2))]
+        except Exception:
+            pass
+    # 2) JSON object with coords/coordinate/bbox or x1,y1,x2,y2
+    try:
+        # Find first JSON-like object and parse
+        start = response_text.find('{')
+        if start != -1:
+            depth = 0
+            end = -1
+            for idx in range(start, len(response_text)):
+                ch = response_text[idx]
+                if ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if (depth == 0):
+                        end = idx + 1
+                        break
+            if end != -1:
+                obj = json.loads(response_text[start:end])
+                if isinstance(obj, dict):
+                    # coords or coordinate → [x, y]
+                    for key in ("coords", "coordinate"):
+                        val = obj.get(key)
+                        if isinstance(val, list) and len(val) >= 2:
+                            try:
+                                return [int(val[0]), int(val[1])]
+                            except Exception:
+                                pass
+                    # bbox → [x1,y1,x2,y2]
+                    bbox = obj.get("bbox")
+                    if isinstance(bbox, list) and len(bbox) >= 4:
+                        try:
+                            x1, y1, x2, y2 = [int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])]
+                            cx = int(round((x1 + x2) / 2))
+                            cy = int(round((y1 + y2) / 2))
+                            return [cx, cy]
+                        except Exception:
+                            pass
+                    # x1,y1,x2,y2 keys
+                    if all(k in obj for k in ("x1", "y1", "x2", "y2")):
+                        try:
+                            x1 = int(obj["x1"]); y1 = int(obj["y1"]); x2 = int(obj["x2"]); y2 = int(obj["y2"])
+                            cx = int(round((x1 + x2) / 2))
+                            cy = int(round((y1 + y2) / 2))
+                            return [cx, cy]
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+    # 3) <point>x y</point>
+    m2 = re.search(r'<\s*point\s*>(\d+)\s+(\d+)\s*</\s*point\s*>', response_text, flags=re.IGNORECASE)
+    if m2:
+        try:
+            return [int(m2.group(1)), int(m2.group(2))]
+        except Exception:
+            pass
+    return None
 
 
 def crop_and_zoom_image(image_base64: str, center_x: float, center_y: float, crop_size: int = 400, zoom_scale: float = 2.0):

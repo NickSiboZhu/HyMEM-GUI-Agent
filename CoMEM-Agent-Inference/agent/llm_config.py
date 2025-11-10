@@ -293,7 +293,7 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         api_key=api_key,
         temperature=0.2,
         top_p=0.9,
-        max_tokens=128,
+        max_tokens=256,
     )
 
 
@@ -338,13 +338,16 @@ def load_grounding_model_vllm(args: argparse.Namespace):
     Returns:
         Grounding model client
     """
-    # Create client with custom base URL pointing to your vLLM server
-    # grounding_model = create_direct_vllm_model(args, model_name='ui-tars')
-    grounding_model = create_direct_vllm_model(args, model_name='ui-ins-32b')
+    # Use grounding_model_name from args, default to ui-ins-7b
+    grounding_model_name = getattr(args, 'grounding_model_name', 'ui-ins-7b')
+    grounding_model = create_direct_vllm_model(args, model_name=grounding_model_name)
     return grounding_model
 
-def load_tool_llm(args: argparse.Namespace,model_name='qwen2.5-vl') -> DirectVLLMModel:
+def load_tool_llm(args: argparse.Namespace, model_name=None) -> DirectVLLMModel:
     """Load tool LLM"""
+    # Use tool_model_name from args if available, otherwise use provided model_name or default
+    if model_name is None:
+        model_name = getattr(args, 'tool_model_name', 'qwen2.5-vl')
     tool_model = create_direct_vllm_model(args, model_name=model_name)
     return tool_model
 

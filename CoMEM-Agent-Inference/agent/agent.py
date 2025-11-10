@@ -259,6 +259,9 @@ class FunctionCallAgent:
             
             lines.append(f"- **{name}**: {desc}{param_desc}")
         tools_section = "\n".join(lines)
+        # Resolve prompt file paths relative to this file's location
+        agent_dir = os.path.dirname(os.path.abspath(__file__))
+        
         if self.args.use_memory and self.memory is not None:
             first_image = self._get_first_screenshot(trajectory)
             if self.experience_memory is None:
@@ -267,11 +270,27 @@ class FunctionCallAgent:
                                                                                  dataset=self.args.evaluation_type, domain=self.args.domain, 
                                                                                  similar_num=self.args.similar_num)
         else:
-            with open(f"agent/prompts/examples.txt", 'r') as f:
-                self.experience_memory = f.read()
+            examples_path = os.path.join(agent_dir, "prompts", "examples.txt")
+            if os.path.exists(examples_path):
+                with open(examples_path, 'r') as f:
+                    self.experience_memory = f.read()
+            else:
+                # Fallback: empty examples if file doesn't exist
+                self.experience_memory = ""
                 
-        with open(f"agent/prompts/system_prompt.txt", 'r') as f:
-            system_prompt = f.read()
+        system_prompt_path = os.path.join(agent_dir, "prompts", "system_prompt.txt")
+        if os.path.exists(system_prompt_path):
+            with open(system_prompt_path, 'r') as f:
+                system_prompt = f.read()
+        else:
+            # Fallback: basic system prompt if file doesn't exist
+            system_prompt = """You are a helpful GUI automation agent. Use the available tools to complete tasks.
+            
+Available tools:
+{tools_section}
+
+{experience_memory}
+"""
         system_prompt = system_prompt.format(experience_memory=self.experience_memory, tools_section=tools_section)
         return system_prompt
 
@@ -596,9 +615,14 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                             } 
                         ]
                     })
-        messages.append({
-            'role': 'user',
-            'content': open("agent/prompts/reminders.txt", "r").read() + f"""**Current task:** {current_task}\nWhat would you like to do next?"""})
+            reminders_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts", "reminders.txt")
+            reminders_content = ""
+            if os.path.exists(reminders_path):
+                with open(reminders_path, 'r') as f:
+                    reminders_content = f.read()
+            messages.append({
+                'role': 'user',
+                'content': reminders_content + f"""**Current task:** {current_task}\nWhat would you like to do next?"""})
         
         return messages, meta_data
     
