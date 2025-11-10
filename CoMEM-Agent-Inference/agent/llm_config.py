@@ -293,7 +293,7 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         api_key=api_key,
         temperature=0.2,
         top_p=0.9,
-        max_tokens=128,
+        max_tokens=2048,
     )
 
 

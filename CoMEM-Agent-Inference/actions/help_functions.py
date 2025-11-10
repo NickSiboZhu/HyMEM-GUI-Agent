@@ -13,18 +13,28 @@ def parse_action_json(message: str) -> Optional[Dict]:
     Returns:
         dict or None: Parsed JSON dictionary if found, else None.
     """
-    # Pattern to extract content after 'Action: '
-    pattern = r'Action:\s*(\{.*\})'
-
+    # Pattern to extract content between '<action>' and '</action>'
+    pattern = r'<action>\s*(\{.*\})\s*</action>'
     match = re.search(pattern, message)
     if match:
         try:
-            action_json = json.loads(match.group(1))
-            result = {'function_call': action_json}
-            return result
+            message = match.group(1)
+            action_json = json.loads(message)
+            return {'function_call': action_json}
         except Exception as e:
             # print(f"Failed to parse JSON: {e}")
-            return message
+            pass
+    # Pattern to extract content after 'Action: '
+    pattern = r'Action:\s*(\{.*\})'
+    match = re.search(pattern, message)
+    if match:
+        try:
+            message = match.group(1)
+            action_json = json.loads(match.group(1))
+            return {'function_call': action_json}
+        except Exception as e:
+            # print(f"Failed to parse JSON: {e}")
+            pass
     # ```json
     # {"name": "click", "arguments": {"description": "27", "reasoning": "I need to select 'Sydney, New South Wales, Australia' as the destination to book a flight."}}
     # ```
