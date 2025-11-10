@@ -218,6 +218,8 @@ def main():
     # Load configuration
     config = load_config(args.config)
     output_dir = Path(config["output_dir"])
+    if not output_dir.is_absolute():
+        output_dir = REPO_ROOT / output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # Setup logging
@@ -227,13 +229,20 @@ def main():
     
     # Load instructions and ICL demos
     hand_annotation_path = Path(config["hand_annotations_file"])
+    if not hand_annotation_path.is_absolute():
+        hand_annotation_path = REPO_ROOT / hand_annotation_path
     hand_annotations = read_yaml(hand_annotation_path)
+    
     example_trajectory_path = Path(config["example_trajectories"])
+    if not example_trajectory_path.is_absolute():
+        example_trajectory_path = REPO_ROOT / example_trajectory_path
     example_trajectories = read_json(example_trajectory_path)
     
     # Load trajectories
     if config["trajectories"]:
         trajectory_path = Path(config["trajectories"])
+        if not trajectory_path.is_absolute():
+            trajectory_path = REPO_ROOT / trajectory_path
         trajectories = _load_trajectories(str(trajectory_path))
     else:
         trajectories = {}

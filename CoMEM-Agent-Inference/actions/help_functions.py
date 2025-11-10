@@ -7,56 +7,119 @@ def parse_action_json(message: str) -> Optional[Dict]:
     """
     Parses the action JSON from a ChatCompletionMessage content string.
 
-    Args:
-        message (str): The content string from a ChatCompletionMessage.
+    Relaxed parsing rules:
+      - Strip <think> ... </think> blocks
+      - Accept code-fenced ```json ... ``` blocks
+      - Try to extract the first balanced JSON object from mixed text
+      - Accept {"action": {...}} or {"name":..., "arguments":...} and normalize to {"function_call": {...}}
+      - Normalize coords from [x, y] to "<point>x y</point>"
 
-    Returns:
-        dict or None: Parsed JSON dictionary if found, else None.
+    Returns a dict with key "function_call" on success; otherwise returns the original message (to trigger NL fallback).
     """
-    # Pattern to extract content after 'Action: '
-    pattern = r'Action:\s*(\{.*\})'
+    def _strip_think_blocks(text: str) -> str:
+        return re.sub(r'<\s*think\s*>.*?<\s*/\s*think\s*>', '', text or '', flags=re.IGNORECASE | re.DOTALL)
 
-    match = re.search(pattern, message)
-    if match:
+    def _extract_first_json_object(text: str) -> Optional[str]:
+        start = text.find('{')
+        while start != -1:
+            depth = 0
+            for idx in range(start, len(text)):
+                ch = text[idx]
+                if ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return text[start:idx + 1]
+            start = text.find('{', start + 1)
+        return None
+
+    def _normalize_function_call_object(obj: Dict) -> Optional[Dict]:
+        fc = None
+        if isinstance(obj, dict):
+            if "function_call" in obj and isinstance(obj["function_call"], dict):
+                fc = obj["function_call"]
+            elif "action" in obj and isinstance(obj["action"], dict):
+                fc = obj["action"]
+            elif "name" in obj and "arguments" in obj:
+                fc = {"name": obj.get("name"), "arguments": obj.get("arguments", {})}
+        if not isinstance(fc, dict):
+            return None
+        args = fc.get("arguments", {})
+        if isinstance(args, dict):
+            coords_val = args.get("materials", None)  # placeholder to keep indentation consistent
+        # Normalize coords if provided in different forms
+        if isinstance(fc.get("arguments"), dict):
+            cval = fc["arguments"].get("coords")
+            if isinstance(cval, list) and len(cval) >= 2:
+                try:
+                    x = int(cval[0])
+                    y = int(cval[1])
+                    fc["arguments"]["coords"] = f"<point>{x} {y}</point>"
+                except Exception:
+                    pass
+            elif isinstance(cval, str):
+                m = re.search(r'\[\s*(\d+)\s*,\s*(\d+)\s*\]', cval)
+                if m:
+                    fc["arguments"]["coords"] = f"<point>{m.group(1)} {m.group(2)}</point>"
+        return {"function_call": {"name": fc.get("name"), "arguments": fc.get("arguments", {})}}
+
+    text = _strip_think_blocks(message or "")
+
+    # Try explicit 'Action: {...}'
+    m = re.search(r'Action:\s*(\{.*\})', text, flags=re.DOTALL)
+    if m:
         try:
-            action_json = json.loads(match.group(1))
-            result = {'function_call': action_json}
-            return result
-        except Exception as e:
-            # print(f"Failed to parse JSON: {e}")
-            return message
-    # ```json
-    # {"name": "click", "arguments": {"description": "27", "reasoning": "I need to select 'Sydney, New South Wales, Australia' as the destination to book a flight."}}
-    # ```
-    pattern = r"```json\s*([\s\S]*?)\s*```"
-    matches = re.findall(pattern, message)
-    if matches:
-        json_str = matches[0]
-        try:
-            action_json = json.loads(json_str)
-            result = {'function_call': action_json}
-            return result
-        except Exception as e:
-            # print(f"Failed to parse JSON: {e}")
+            obj = json.loads(m.group(1))
+            normalized = _normalize_function_call_object(obj)
+            if normalized:
+                return normalized
+            return {"function_call": obj}
+        except Exception:
             pass
-    # pattern = r'```json\s*(\{.*\})\s*```'
-    # match = re.search(pattern, message, re.DOTALL)
-    if "```json" in message:
-        message = message.split("```json")[1].split("```")[0].strip()#.strip('\n').strip('\\n')
+
+    # Try code-fenced JSON
+    fenced = re.findall(r"```json\s*([\s\S]*?)\s*```", text)
+    if fenced:
+        blob = fenced[0].strip()
         try:
-            action_json = json.loads(message)
-            result = {'function_call': action_json}
-            return result
-        except Exception as e:
-            # print(f"Failed to parse JSON: {e}")
-            return message
+            obj = json.loads(blob)
+            normalized = _normalize_function_call_object(obj)
+            if normalized:
+                return normalized
+            return {"function_call": obj}
+        except Exception:
+            cand = _extract_first_json_object(blob)
+            if cand:
+                try:
+                    obj = json.loads(cand)
+                    normalized = _normalize_function_call_object(obj)
+                    if normalized:
+                        return normalized
+                except Exception:
+                    pass
+
+    # Try first balanced JSON object within the text
+    cand = _extract_first_json_object(text)
+    if cand:
+        try:
+            obj = json.loads(cand)
+            normalized = _normalize_function_call_object(obj)
+            if normalized:
+                return normalized
+        except Exception:
+            pass
+
+    # As last resort, try whole text as JSON
     try:
-        action_json = json.loads(message)
-        if isinstance(action_json, dict) and "name" in action_json and "arguments" in action_json:
-            return {'function_call': action_json}
-    except Exception as e:
-        # print(f"Failed to parse JSON: {e}")
-        return message
+        obj = json.loads(text)
+        normalized = _normalize_function_call_object(obj)
+        if normalized:
+            return normalized
+    except Exception:
+        pass
+
+    # Give original text back to trigger NL-based fallback
     return message
 
 
