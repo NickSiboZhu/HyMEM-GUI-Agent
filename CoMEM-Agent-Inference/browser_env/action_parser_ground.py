@@ -6,6 +6,18 @@ import base64
 from browser_env.grounding_model import get_coords_with_2stage_grounding
 
 
+def _parse_point(coords_text: str):
+    """Parse '<point>x y</point>' into (x, y) integers if present."""
+    if not coords_text:
+        return None
+    m = re.search(r'<\s*point\s*>(\d+)\s+(\d+)\s*</\s*point\s*>', str(coords_text), flags=re.IGNORECASE)
+    if not m:
+        return None
+    try:
+        return int(m.group(1)), int(m.group(2))
+    except Exception:
+        return None
+
 
 
 def execute_pixel_action(responses, page, image_processor=None, observation=None, args=None):
@@ -45,6 +57,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
     if isinstance(responses, dict):
         responses = [responses]
 
+    grounding_mode = getattr(args, 'grounding_mode', 'auto') if args else 'auto'
     for response_id, response in enumerate(responses):
         # Extract action data from new action structure
         action_type = response.get("action_type")
@@ -59,8 +72,40 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             # Handle click action with description
             description = response.get("description", "").lower()
             reasoning = response.get("reasoning", "")
-            # element_id = response.get("element_id", "")
+            element_id = response.get("element_id", "")
             coords_str = response.get("coords", "")
+            # Prefer provided pixel coords if present (unless forcing grounding)
+            pt = _parse_point(coords_str)
+            if grounding_mode != 'force' and pt:
+                page.mouse.move(pt[0], pt[1])
+                page.mouse.click(pt[0], pt[1])
+                print(f"Clicked at provided coordinates {pt} for element: {description}")
+                continue
+            # Decide ordering based on grounding_mode
+            used_direct_center = False
+            if grounding_mode in ('auto', 'off'):
+                # Next, prefer element center if available (only if element_id is numeric and in id2center)
+                if image_processor is not None and element_id and element_id in id2center:
+                    try:
+                        center = image_processor.get_element_center(element_id)
+                        vp = page.viewport_size
+                        final_coords = (center[0] * vp["width"], center[1] * vp["height"])
+                        if final_coords != (0.0, 0.0):  # Validate we got a real center
+                            page.mouse.move(final_coords[0], final_coords[1])
+                            page.mouse.click(final_coords[0], final_coords[1])
+                            print(f"Clicked at element center {final_coords} for element_id={element_id} ({description})")
+                            used_direct_center = True
+                    except Exception:
+                        pass
+                if used_direct_center:
+                    continue
+                if grounding_mode == 'off':
+                    # Grounding disabled entirely
+                    print("Grounding mode is 'off' and no direct center/coords available; skipping grounding.")
+                    continue
+            # In 'prefer' mode we attempt grounding before using element center
+            if grounding_mode == 'prefer':
+                pass  # fall through to grounding call below
             sorting_params = {
                 '7770': ('&product_list_order=price&product_list_dir=asc', 'sort' in description),
                 '9980': ('&sOrder=i_price&iOrderType=asc', reasoning and 'sort' in reasoning and 'price' in reasoning),
@@ -108,7 +153,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 else:
                     # Use the coordinates directly (might not match an element)
                     viewport_size = page.viewport_size
-                    final_coords = (coords[0], coords[1])
+                    final_coords = (coords[0], coords[1]) if coords else (0, 0)
                     print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
             
             page.mouse.click(final_coords[0], final_coords[1])
@@ -121,7 +166,33 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             reasoning = response.get("reasoning", "")
             coords_str = response.get("coords", "")
             field_description = f"the selection bar of the dropdown menu, and select {description} from it"
-            
+            # Prefer provided coords (unless forcing grounding)
+            pt = _parse_point(coords_str)
+            if grounding_mode != 'force' and pt:
+                page.mouse.move(pt[0], pt[1])
+                page.mouse.click(pt[0], pt[1])
+                print(f"Clicked at provided coordinates {pt} for element: {description}")
+                continue
+            used_direct_center = False
+            if grounding_mode in ('auto', 'off'):
+                # Prefer element center if available (only if element_id is numeric and in id2center)
+                if image_processor is not None and element_id and element_id in id2center:
+                    try:
+                        center = image_processor.get_element_center(element_id)
+                        vp = page.viewport_size
+                        final_coords = (center[0] * vp["width"], center[1] * vp["height"])
+                        if final_coords != (0.0, 0.0):  # Validate we got a real center
+                            page.mouse.move(final_coords[0], final_coords[1])
+                            page.mouse.click(final_coords[0], final_coords[1])
+                            print(f"Clicked at element center {final_coords} for selection: {description}")
+                            used_direct_center = True
+                    except Exception:
+                        pass
+                if used_direct_center:
+                    continue
+                if grounding_mode == 'off':
+                    print("Grounding mode is 'off' and no direct center/coords available; skipping grounding.")
+                    continue
             if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
                 print(f"Error: grounding_model is required for select action but not available")
                 final_coords = [0, 0]
@@ -140,14 +211,14 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 else:
                     # Use the coordinates directly (might not match an element)
                     viewport_size = page.viewport_size
-                    final_coords = (coords[0], coords[1])
+                    final_coords = (coords[0], coords[1]) if coords else (0, 0)
                     print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
             
             page.mouse.click(final_coords[0], final_coords[1])
             print(f"Clicked at coordinates {final_coords} for element: {description}")
         elif action_type == ActionTypes.TYPE:
             # Handle type action with field description
-            # element_id = response.get("element_id", "")
+            element_id = response.get("element_id", "")
             text = response.get("text", "")
             field_description = response.get("field_description", "")
             reasoning = response.get("reasoning", "")
@@ -172,7 +243,49 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                     except Exception:
                         pass
             else:
-                # Must use grounding model to get coordinates with 2-stage grounding
+                # Prefer provided coords (unless forcing grounding)
+                pt = _parse_point(coords_str)
+                if grounding_mode != 'force' and pt:
+                    page.mouse.move(pt[0], pt[1])
+                    page.mouse.click(pt[0], pt[1])
+                    print(f"Clicked at provided coordinates {pt} for element: {field_description}")
+                    # Clear and type
+                    for _ in range(50):
+                        page.keyboard.press("Delete")
+                    page.keyboard.type(text)
+                    page.wait_for_timeout(1000)
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(2000)
+                    print(f"Typed '{text}' at coordinates {pt} for field: {field_description}")
+                    continue
+                used_direct_center = False
+                if grounding_mode in ('auto', 'off'):
+                    # Prefer element center if available (only if element_id is numeric and in id2center)
+                    if image_processor is not None and element_id and element_id in id2center:
+                        try:
+                            center = image_processor.get_element_center(element_id)
+                            vp = page.viewport_size
+                            final_coords = (center[0] * vp["width"], center[1] * vp["height"])
+                            if final_coords != (0.0, 0.0):  # Validate we got a real center
+                                page.mouse.move(final_coords[0], final_coords[1])
+                                page.mouse.click(final_coords[0], final_coords[1])
+                                print(f"Clicked at element center {final_coords} for field: {field_description}")
+                                for _ in range(50):
+                                    page.keyboard.press("Delete")
+                                page.keyboard.type(text)
+                                page.wait_for_timeout(1000)
+                                page.keyboard.press("Enter")
+                                page.wait_for_timeout(2000)
+                                print(f"Typed '{text}' at element center {final_coords} for field: {field_description}")
+                                used_direct_center = True
+                        except Exception:
+                            pass
+                    if used_direct_center:
+                        continue
+                    if grounding_mode == 'off':
+                        print("Grounding mode is 'off' and no direct center/coords available; skipping grounding.")
+                        continue
+                # Fallback: use grounding model to get coordinates with 2-stage grounding
                 if not args or not hasattr(args, 'grounding_model') or not args.grounding_model:
                     print(f"Error: grounding_model is required for type action but not available")
                     final_coords = [0, 0]
@@ -191,7 +304,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                     else:
                         # Use the coordinates directly (might not match an element)
                         viewport_size = page.viewport_size
-                        final_coords = (coords[0], coords[1])
+                        final_coords = (coords[0], coords[1]) if coords else (0, 0)
                         print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
                 
                 page.mouse.click(final_coords[0], final_coords[1])

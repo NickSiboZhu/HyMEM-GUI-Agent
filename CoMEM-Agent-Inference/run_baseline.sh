@@ -22,6 +22,9 @@
 EVAL_TYPE="mmina"
 DOMAIN="shopping"
 MODEL="qwen2.5-vl"
+GROUNDING_MODEL="ui-ins-7b"  # Default grounding model
+TOOL_MODEL=""                # Optional tool LLM override (defaults to qwen2.5-vl in code)
+GROUNDING_MODE="auto"        # auto|prefer|force|off
 MAX_STEPS=15
 MAX_OBS_LENGTH=8192
 RESULT_DIR="results"
@@ -29,7 +32,11 @@ USE_MEMORY=false
 USE_CONTINUOUS_MEMORY=false
 COLLECT_TRAINING_DATA=false
 
-cd /home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference
+# Get script directory and project root
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$SCRIPT_DIR"
+cd "$PROJECT_ROOT"
+
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -43,6 +50,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         --model)
             MODEL="$2"
+            shift 2
+            ;;
+        --grounding_model_name|--grounding_model)
+            GROUNDING_MODEL="$2"
+            shift 2
+            ;;
+        --tool_model_name|--tool_model)
+            TOOL_MODEL="$2"
+            shift 2
+            ;;
+        --grounding_mode)
+            GROUNDING_MODE="$2"
             shift 2
             ;;
         --use_memory)
@@ -71,7 +90,10 @@ while [[ $# -gt 0 ]]; do
             echo "Options:"
             echo "  --eval_type TYPE          Evaluation type (mmina, mind2web, webvoyager)"
             echo "  --domain DOMAIN           Domain for evaluation"
-            echo "  --model MODEL             Model to use"
+            echo "  --model MODEL             Model to use for agent (default: qwen2.5-vl)"
+            echo "  --grounding_model_name MODEL  Model to use for grounding (default: ui-ins-7b)"
+            echo "  --tool_model_name MODEL   Model to use for tool LLM (default: qwen2.5-vl)"
+            echo "  --grounding_mode MODE     Grounding usage: auto|prefer|force|off (default: auto)"
             echo "  --max_steps N             Maximum steps per task (default: 15)"
             echo "  --result_dir DIR          Results directory (default: results)"
             echo "  --use_memory              Enable experience memory"
@@ -87,8 +109,8 @@ while [[ $# -gt 0 ]]; do
             echo "               BBC_News, Wolfram_Alpha"
             echo ""
             echo "Supported Models:"
-            echo "  qwen2.5-vl, qwen2-vl, qwen2.5-vl-32b, ui-tars, cogagent, websight,"
-            echo "  gemini, claude, gpt-4o"
+            echo "  qwen2.5-vl, qwen2-vl, qwen2.5-vl-32b, ui-tars, ui-ins-7b, ui-ins-32b,"
+            echo "  cogagent, websight, gemini, claude, gpt-4o"
             echo ""
             echo "Note: To add new models, edit create_direct_vllm_model() in agent/llm_config.py"
             exit 0
@@ -114,7 +136,7 @@ esac
 
 # Validate model
 case $MODEL in
-    qwen2.5-vl|qwen2-vl|qwen2.5-vl-32b|ui-tars|cogagent|gemini|claude|gpt-4o|websight)
+    qwen2.5-vl|qwen2-vl|qwen2.5-vl-32b|ui-tars|ui-ins-7b|ui-ins-32b|cogagent|gemini|claude|gpt-4o|websight)
         ;;
     *)
         echo "Warning: Model '$MODEL' not in predefined list. Make sure it's configured in llm_config.py"
@@ -130,12 +152,19 @@ mkdir -p "$FULL_RESULT_DIR"
 
 # Build command
 CMD="python run.py \
-    --evaluation_type $EVAL_TYPE \
-    --domain $DOMAIN \
-    --model $MODEL \
-    --max_steps $MAX_STEPS \
-    --result_dir $FULL_RESULT_DIR \
-    --datetime $DATETIME"
+    --evaluation_type \"$EVAL_TYPE\" \
+    --domain \"$DOMAIN\" \
+    --model \"$MODEL\" \
+    --grounding_model_name \"$GROUNDING_MODEL\" \
+    --grounding_mode \"$GROUNDING_MODE\" \
+    --max_steps \"$MAX_STEPS\" \
+    --result_dir \"$FULL_RESULT_DIR\" \
+    --datetime \"$DATETIME\""
+
+# Optional tool model override
+if [ -n "$TOOL_MODEL" ]; then
+    CMD="$CMD --tool_model_name \"$TOOL_MODEL\""
+fi
 
 # Add optional flags
 if [ "$USE_MEMORY" = true ]; then
@@ -156,7 +185,10 @@ echo "GUI-Agent Baseline Evaluation"
 echo "============================================"
 echo "Evaluation Type: $EVAL_TYPE"
 echo "Domain:          $DOMAIN"
-echo "Model:           $MODEL"
+echo "Agent Model:     $MODEL"
+echo "Grounding Model: $GROUNDING_MODEL"
+echo "Tool Model:      ${TOOL_MODEL:-default}"
+echo "Grounding Mode:  $GROUNDING_MODE"
 echo "Max Steps:       $MAX_STEPS"
 echo "Result Dir:      $FULL_RESULT_DIR"
 echo "Use Memory:      $USE_MEMORY"
@@ -168,6 +200,12 @@ echo "Running command:"
 echo "$CMD"
 echo ""
 echo "============================================"
+
+# Set LD_LIBRARY_PATH to include conda lib directory for Chromium
+if [ -n "$CONDA_PREFIX" ]; then
+    export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+    echo "Set LD_LIBRARY_PATH to include conda lib: $CONDA_PREFIX/lib"
+fi
 
 # Run the evaluation
 eval $CMD

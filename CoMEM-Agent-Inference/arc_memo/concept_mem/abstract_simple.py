@@ -15,7 +15,7 @@ import os
 
 import yaml
 
-from constants import ABSTRACTION_INSTR_PATH
+from constants import ABSTRACTION_INSTR_PATH, REPO_ROOT
 from utils import (
     extract_yaml_block,
     read_json,
@@ -390,6 +390,9 @@ def main():
     
     # Setup output directory
     output_dir = Path(config["output_dir"])
+    if not output_dir.is_absolute():
+        output_dir = REPO_ROOT / output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
     
     # Setup logging
     setup_logging(output_dir)
@@ -398,10 +401,14 @@ def main():
     
     # Load hand annotations for ICL examples
     hand_annotation_path = Path(config["hand_annotations_file"])
+    if not hand_annotation_path.is_absolute():
+        hand_annotation_path = REPO_ROOT / hand_annotation_path
     hand_annotations = read_yaml(hand_annotation_path)
     
     # Load pseudocode from previous step
     pseudocode_path = Path(config["pseudocode_file"])
+    if not pseudocode_path.is_absolute():
+        pseudocode_path = REPO_ROOT / pseudocode_path
     pseudocode_data = read_json(str(pseudocode_path))
     
     # Extract pseudocode and summaries
@@ -437,6 +444,8 @@ def main():
     
     # Load example concepts
     ex_con_path = Path(config["example_concepts"])
+    if not ex_con_path.is_absolute():
+        ex_con_path = REPO_ROOT / ex_con_path
     example_concepts = read_yaml(ex_con_path)
     
     # Initialize concept memory with example concepts

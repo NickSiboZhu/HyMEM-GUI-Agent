@@ -54,7 +54,7 @@ class TestRunner:
             sleep_after_execution=args.sleep_after_execution,
             args=args,  # Pass args to the environment
         )
-        self.evaluate_model = load_tool_llm(self.args, model_name='qwen2.5-vl-32b')
+        self.evaluate_model = load_tool_llm(self.args, model_name='qwen2.5-vl')
         self.evaluator = LLMEvaluator(vllm_client=self.evaluate_model)
         if self.args.use_error_detection:
             self.error_detect_detector = ErrorTypeDetector()
@@ -260,19 +260,34 @@ class TestRunner:
                 if last_action_type in [ActionTypes.STOP, 'finished']:
                     self.logger.info(f"[Attempt {attempt_idx + 1}] Completed")
                     break
-                
-                done = False
-                max_retries = 3
-                for _ in range(max_retries):
-                    obs, reasoning, terminated, done, info, current_url = self.env.step(
-                        action, observation=obs, old_info=info, tool_llm=self.evaluate_model
-                    )
-                    if done:
-                        break
-                    time.sleep(0.1)
-                if not done:
-                    meta_data['error_message'] = reasoning
-                
+                try:
+                    done = False
+                    terminated = False
+                    max_retries = 3
+                    for i in range(max_retries):
+                        obs, reasoning, terminated, done, info, current_url = self.env.step(action, observation=obs, old_info=info, tool_llm=self.evaluate_model)
+                        if done:
+                            break
+                        time.sleep(0.1)
+                    if not done:
+                        meta_data['error_message'] = reasoning
+                except Exception as e:
+                    self.logger.error(f"Error in step: {e}")
+                    terminated = False
+                    done = False
+                    # Use the last known values from trajectory if available
+                    if trajectory and len(trajectory) > 0:
+                        last_state = trajectory[-1]
+                        if isinstance(last_state, dict):
+                            if 'observation' in last_state:
+                                obs = last_state['observation']
+                            if 'info' in last_state:
+                                info = last_state['info']
+                                if 'page' in info and hasattr(info['page'], 'url'):
+                                    current_url = info['page'].url
+                # observation, 0.0, done, truncated, info
+                print("CURRENT: ", current_url)
+
                 state_info = {"observation": obs, "info": info}
                 trajectory.append(state_info)
                 

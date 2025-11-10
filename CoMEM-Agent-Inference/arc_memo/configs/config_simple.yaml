@@ -1,24 +1,12 @@
-# Simple configuration for GUI agent pseudocode generation
-
-# Input files
-hand_annotations_file: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/abstract_anno/gui/example_annotations.yaml"
-example_concepts: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/abstract_anno/gui/example_concepts.yaml"
-example_trajectories: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/abstract_anno/gui/example_trajectories_annotations.json"
-
-# Trajectory files
-trajectories: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/webvoyager_memory/extracted_trajectories.json"
-task_descriptions: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/data/webvoyager_memory/extracted_task_descriptions.json"
-
-# Processing limits
-limit_tasks: null  # Process all tasks
-
-# Model configuration
+hand_annotations_file: arc_memo/data/abstract_anno/gui/example_annotations.yaml
+example_concepts: arc_memo/data/abstract_anno/gui/example_concepts.yaml
+example_trajectories: arc_memo/data/abstract_anno/gui/example_trajectories_annotations.json
+trajectories: arc_memo/data/webvoyager_memory/extracted_trajectories_shopping.json
+task_descriptions: arc_memo/data/webvoyager_memory/extracted_task_descriptions_shopping.json
+limit_tasks: null
 model:
-  server_url: "http://localhost:8000/v1"
-  name: "Qwen/Qwen2.5-VL-7B-Instruct"
-  api_key: "EMPTY"
-
-# Output directory
-output_dir: "/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output"
-# Dry run mode
+  server_url: http://localhost:8000/v1
+  name: Qwen/Qwen2.5-VL-7B-Instruct
+  api_key: EMPTY
+output_dir: arc_memo/output
 dry_run: false

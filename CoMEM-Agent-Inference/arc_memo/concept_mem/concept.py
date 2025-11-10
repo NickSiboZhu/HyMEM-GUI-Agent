@@ -12,8 +12,14 @@ from typing import Callable
 import json
 import yaml
 
-from arc_memo.concept_mem.constants import REPO_ROOT
-from arc_memo.concept_mem.utils import extract_yaml_block
+try:
+    # Prefer package-style imports when available
+    from arc_memo.concept_mem.constants import REPO_ROOT  # type: ignore
+    from arc_memo.concept_mem.utils import extract_yaml_block  # type: ignore
+except ModuleNotFoundError:
+    # Fallback to local imports when running as a script
+    from constants import REPO_ROOT
+    from utils import extract_yaml_block
 
 logger = logging.getLogger(__name__)
 
