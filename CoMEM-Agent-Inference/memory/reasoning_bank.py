@@ -17,6 +17,13 @@ REASONING_INDEX_DEFAULT = "memory_index/reasoning_bank_text"
 REASONING_BANK_MM_DEFAULT = "memory/reasoning_bank_mm.jsonl"
 REASONING_INDEX_MM_DEFAULT = "memory_index/reasoning_bank_mm"
 
+# Resolve paths
+_this_dir = os.path.dirname(os.path.abspath(__file__))
+_project_root = os.path.dirname(_this_dir)
+# Workspace root is one level above project root
+_workspace_root = os.path.dirname(_project_root)
+MEDIA_ROOT_DIR = os.path.join(_workspace_root, "media")
+
 
 def _ensure_dir(path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -561,7 +568,7 @@ def distill_multimodal_reasoning_items(tool_llm,
         before_img = steps[idx - 1]['screenshot'] if idx > 0 else None
         after_img = steps[idx]['screenshot']
         
-        media_dir = f"media/reasoning_bank/{task_id}"
+        media_dir = os.path.join(MEDIA_ROOT_DIR, "reasoning_bank", str(task_id))
         os.makedirs(media_dir, exist_ok=True)
         
         before_path = None

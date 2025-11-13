@@ -19,7 +19,7 @@ from browser_env.helper_functions import (
     RenderHelper,
     get_action_description,
 )
-from Mind2Web_evaluation.evaluator import LLMEvaluator
+from .evaluator import LLMEvaluator
 from utils.early_stop import early_stop
 from agent.llm_config import load_tool_llm
 

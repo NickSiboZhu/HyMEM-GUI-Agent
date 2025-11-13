@@ -9,9 +9,9 @@ import threading
 from agent import construct_agent
 from config.argument_parser import config
 
-from MMInA_evaluation.test_runner import TestRunner as MMInATestRunner
-from webvoyager_evaluation.test_runner import TestRunner as WebVoyagerTestRunner
-from Mind2Web_evaluation.test_runner import TestRunner as Mind2WebTestRunner
+from benchmarks.MMInA_evaluation.test_runner import TestRunner as MMInATestRunner
+from benchmarks.webvoyager_evaluation.test_runner import TestRunner as WebVoyagerTestRunner
+from benchmarks.Mind2Web_evaluation.test_runner import TestRunner as Mind2WebTestRunner
 
 from utils.help_functions import prepare, set_global_variables, get_unfinished, create_test_file_list_mmina, create_test_file_list_webvoyager, create_test_file_list_expand_memory
 from utils.logging_setup import setup_logging

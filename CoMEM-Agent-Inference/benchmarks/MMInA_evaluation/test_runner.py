@@ -22,7 +22,7 @@ from browser_env.helper_functions import (
     RenderHelper,
     get_action_description,
 )
-from MMInA_evaluation.evaluator import evaluator_router
+from .evaluator import evaluator_router
 from utils.early_stop import early_stop
 from utils.help_functions import is_domain_type, save_scores_to_json
 from agent.llm_config import load_tool_llm

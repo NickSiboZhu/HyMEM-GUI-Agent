@@ -23,7 +23,7 @@ from browser_env.helper_functions import (
     RenderHelper,
     get_action_description,
 )
-from webvoyager_evaluation.evaluator import LLMEvaluator
+from .evaluator import LLMEvaluator
 from utils.early_stop import early_stop
 """Test runner for the GUI Agent"""
 import argparse
@@ -51,7 +51,7 @@ from browser_env.helper_functions import (
 from utils.early_stop import early_stop
 from utils.help_functions import save_scores_to_json
 from agent.llm_config import load_tool_llm
-from memory.reasoning_bank import ReasoningBank, distill_reasoning_items
+from memory.reasoning_bank import ReasoningBank, distill_multimodal_reasoning_items
 
 
 class TestRunner:
@@ -298,48 +298,83 @@ class TestRunner:
         # End-of-episode distillation into Reasoning Bank (optional)
         try:
             if getattr(self.args, 'use_reasoning_bank', False):
-                # Build compact trajectory from response history if available
-                response_history = meta_data.get('response_history', [])
-                if isinstance(response_history, list) and response_history:
-                    # Compact the first ~30 steps or all if shorter
-                    parts = []
-                    for resp in response_history[:30]:
-                        try:
-                            parts.append(str(resp)[:400])
-                        except Exception:
-                            continue
-                    trajectory_text = "\n---\n".join(parts)
-                else:
-                    trajectory_text = ""
                 is_success = bool(score == 1.0)
+                
+                # Get trajectory from training collector if available
+                trajectory_obj = None
+                if hasattr(self.agent, 'training_collector') and self.agent.training_collector:
+                    collector = self.agent.training_collector
+                    if collector and collector.enabled and hasattr(collector, 'conversation_history'):
+                        # Build trajectory object from collector data
+                        trajectory_obj = {
+                            'task_description': intent,
+                            'rounds': collector.conversation_history
+                        }
+                
                 # Load bank and distill
                 bank = ReasoningBank(
                     bank_path=getattr(self.args, 'reasoning_bank_path', 'memory/reasoning_bank.jsonl'),
-                    index_base_path=getattr(self.args, 'reasoning_index_base', 'memory_index/reasoning_bank_text')
+                    index_base_path=getattr(self.args, 'reasoning_index_base', 'memory_index/reasoning_bank_text'),
+                    use_multimodal=getattr(self.args, 'reasoning_bank_multimodal', False)
                 )
                 prompts_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "agent", "prompts")
                 if not os.path.exists(prompts_dir):
                     # fallback relative to project root
                     prompts_dir = "agent/prompts"
-                items = distill_reasoning_items(
-                    tool_llm=self.evaluate_model,
-                    prompts_dir=prompts_dir,
-                    is_success=is_success,
-                    query=intent,
-                    trajectory_text=trajectory_text,
-                    dataset="webvoyager",
-                    domain=site,
-                    task_id=str(task_id),
-                    source_path=config_file,
-                    max_items=3
-                )
+                
+                items = []
+                # Use multimodal distillation if trajectory object is available
+                if trajectory_obj and getattr(self.args, 'reasoning_bank_multimodal', False):
+                    self.logger.info("[ReasoningBank] Using multimodal distillation")
+                    items = distill_multimodal_reasoning_items(
+                        tool_llm=self.evaluate_model,
+                        prompts_dir=prompts_dir,
+                        trajectory_obj=trajectory_obj,
+                        is_success=is_success,
+                        dataset="webvoyager",
+                        domain=site,
+                        task_id=str(task_id),
+                        source_path=config_file,
+                        max_items=2,
+                        use_visual_stage1=True
+                    )
+                else:
+                    # Fallback to text-only distillation
+                    self.logger.info("[ReasoningBank] Using text-only distillation (no trajectory object)")
+                    response_history = meta_data.get('response_history', [])
+                    if isinstance(response_history, list) and response_history:
+                        parts = [str(resp)[:400] for resp in response_history[:30] if resp]
+                        trajectory_text = "\n---\n".join(parts)
+                    else:
+                        trajectory_text = ""
+                    
+                    from memory.reasoning_bank import distill_reasoning_items
+                    items = distill_reasoning_items(
+                        tool_llm=self.evaluate_model,
+                        prompts_dir=prompts_dir,
+                        is_success=is_success,
+                        query=intent,
+                        trajectory_text=trajectory_text,
+                        dataset="webvoyager",
+                        domain=site,
+                        task_id=str(task_id),
+                        source_path=config_file,
+                        max_items=3
+                    )
+                
                 if items:
                     # Log distilled items summary before writing
                     try:
-                        titles = [it.get("title", "") for it in items]
-                        self.logger.info(f"[ReasoningBank] distilled {len(items)} items "
-                                         f"(label={'success' if is_success else 'failure'}) "
-                                         f"for task_id={task_id}: {titles}")
+                        if 'key_takeaway' in items[0]:
+                            takeaways = [it.get("key_takeaway", "")[:80] for it in items]
+                            self.logger.info(f"[ReasoningBank] distilled {len(items)} multimodal items "
+                                             f"(label={'success' if is_success else 'failure'}) "
+                                             f"for task_id={task_id}: {takeaways}")
+                        else:
+                            titles = [it.get("title", "") for it in items]
+                            self.logger.info(f"[ReasoningBank] distilled {len(items)} text items "
+                                             f"(label={'success' if is_success else 'failure'}) "
+                                             f"for task_id={task_id}: {titles}")
                     except Exception:
                         pass
                     bank.add_items(items, persist=True, update_index=True)
@@ -353,6 +388,8 @@ class TestRunner:
                     self.logger.info("[ReasoningBank] no items distilled for this episode")
         except Exception as e:
             self.logger.error(f"Reasoning bank distillation failed: {e}")
+            import traceback
+            traceback.print_exc()
         
         # End conversation for this task if training data collection is enabled
         if hasattr(self.agent, 'training_collector') and self.agent.training_collector:

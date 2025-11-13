@@ -44,6 +44,19 @@ def compact_trajectory(rounds: List[Dict], max_steps: int = 20) -> str:
     return "\n---\n".join(lines)
 
 
+def merge_trajectories(obj_a: Dict, obj_b: Dict) -> Dict:
+    """
+    Merge two trajectory objects by concatenating their rounds.
+    Prefer a non-empty task_description from obj_b, otherwise obj_a.
+    """
+    task_a = obj_a.get("task_description", "")
+    task_b = obj_b.get("task_description", "")
+    merged = {
+        "task_description": task_b or task_a,
+        "rounds": list(obj_a.get("rounds", [])) + list(obj_b.get("rounds", [])),
+    }
+    return merged
+
 def infer_label(path: str, obj: Dict) -> bool:
     # Prefer explicit evaluation flag if present
     ev = obj.get("evaluation", {}).get("evaluation", {})
@@ -178,72 +191,82 @@ def main():
             neg_paths = parts["negative"] or parts["failed"]
             if pos_paths or neg_paths:
                 if args.multimodal:
-                    # Multimodal: process negative/failed trajectory
-                    if neg_paths:
+                    # Multimodal: merge positive + negative when both exist, else use whichever is available
+                    merged_obj = None
+                    source_path = None
+                    if pos_paths and neg_paths:
+                        ppos = pos_paths[0]
+                        pneg = neg_paths[0]
+                        objp = load_trajectory(ppos)
+                        objn = load_trajectory(pneg)
+                        merged_obj = merge_trajectories(objp, objn)
+                        source_path = pneg
+                    elif neg_paths:
+                        pneg = neg_paths[0]
+                        merged_obj = load_trajectory(pneg)
+                        source_path = pneg
+                    else:
+                        ppos = pos_paths[0]
+                        merged_obj = load_trajectory(ppos)
+                        source_path = ppos
+                    
+                    items_neg = distill_multimodal_reasoning_items(
+                        tool_llm,
+                        prompts_dir=prompts_dir,
+                        trajectory_obj=merged_obj,
+                        is_success=False,
+                        dataset=args.dataset,
+                        domain=args.domain,
+                        task_id=str(task_id),
+                        source_path=source_path,
+                        max_items=args.max_items_per_traj,
+                        use_visual_stage1=args.visual_stage1
+                    )
+                    if items_neg:
+                        bank.add_items(items_neg, persist=True, update_index=True)
+                        added += len(items_neg)
+                else:
+                    # Legacy text-only: combine positive + negative rounds if both present
+                    combined_rounds: List[Dict] = []
+                    query_text = ""
+                    source_path = None
+                    if pos_paths and neg_paths:
+                        ppos = pos_paths[0]
+                        pneg = neg_paths[0]
+                        objp = load_trajectory(ppos)
+                        objn = load_trajectory(pneg)
+                        query_text = objn.get("task_description", "") or objp.get("task_description", "")
+                        combined_rounds = list(objp.get("rounds", [])) + list(objn.get("rounds", []))
+                        source_path = pneg
+                    elif neg_paths:
                         pneg = neg_paths[0]
                         objn = load_trajectory(pneg)
-                        items_neg = distill_multimodal_reasoning_items(
-                            tool_llm,
-                            prompts_dir=prompts_dir,
-                            trajectory_obj=objn,
-                            is_success=False,
-                            dataset=args.dataset,
-                            domain=args.domain,
-                            task_id=str(task_id),
-                            source_path=pneg,
-                            max_items=args.max_items_per_traj,
-                            use_visual_stage1=args.visual_stage1
-                        )
-                        if items_neg:
-                            bank.add_items(items_neg, persist=True, update_index=True)
-                            added += len(items_neg)
-                else:
-                    # Legacy text-only: build positive portion
-                    if pos_paths:
+                        query_text = objn.get("task_description", "")
+                        combined_rounds = list(objn.get("rounds", []))
+                        source_path = pneg
+                    else:
                         ppos = pos_paths[0]
                         objp = load_trajectory(ppos)
-                        query = objp.get("task_description", "")
-                        roundsp = objp.get("rounds", [])
-                        pos_txt = compact_trajectory(roundsp)
-                        items_pos = distill_reasoning_items(tool_llm,
-                                                            prompts_dir=prompts_dir,
-                                                            is_success=True,  # success-style phrasing
-                                                            query=query,
-                                                            trajectory_text=pos_txt,
-                                                            dataset=args.dataset,
-                                                            domain=args.domain,
-                                                            task_id=str(task_id),
-                                                            source_path=ppos,
-                                                            max_items=args.max_items_per_traj)
-                        # Override label to failure and mark portion
-                        for it in items_pos:
-                            it["label"] = "failure"
-                            it["portion"] = "positive"
-                        if items_pos:
-                            bank.add_items(items_pos, persist=True, update_index=True)
-                            added += len(items_pos)
-                    # build negative portion
-                    if neg_paths:
-                        pneg = neg_paths[0]
-                        objn = load_trajectory(pneg)
-                        q2 = objn.get("task_description", "")
-                        roundsn = objn.get("rounds", [])
-                        neg_txt = compact_trajectory(roundsn)
-                        items_neg = distill_reasoning_items(tool_llm,
-                                                            prompts_dir=prompts_dir,
-                                                            is_success=False,
-                                                            query=q2,
-                                                            trajectory_text=neg_txt,
-                                                            dataset=args.dataset,
-                                                            domain=args.domain,
-                                                            task_id=str(task_id),
-                                                            source_path=pneg,
-                                                            max_items=args.max_items_per_traj)
-                        for it in items_neg:
-                            it["portion"] = "negative"
-                        if items_neg:
-                            bank.add_items(items_neg, persist=True, update_index=True)
-                            added += len(items_neg)
+                        query_text = objp.get("task_description", "")
+                        combined_rounds = list(objp.get("rounds", []))
+                        source_path = ppos
+                    
+                    combined_txt = compact_trajectory(combined_rounds)
+                    items_combined = distill_reasoning_items(tool_llm,
+                                                             prompts_dir=prompts_dir,
+                                                             is_success=False,
+                                                             query=query_text,
+                                                             trajectory_text=combined_txt,
+                                                             dataset=args.dataset,
+                                                             domain=args.domain,
+                                                             task_id=str(task_id),
+                                                             source_path=source_path,
+                                                             max_items=args.max_items_per_traj)
+                    for it in items_combined:
+                        it["portion"] = "combined"
+                    if items_combined:
+                        bank.add_items(items_combined, persist=True, update_index=True)
+                        added += len(items_combined)
                 continue
         except Exception as e:
             print(f"Skip group {task_id}: {e}")

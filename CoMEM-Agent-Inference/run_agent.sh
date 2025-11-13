@@ -1,21 +1,20 @@
 #!/bin/bash
 
 # ==============================================================================
-# GUI-Agent Baseline Evaluation Script
+# GUI-Agent Runner Script (entry point)
 # ==============================================================================
-# This script runs baseline evaluations for different benchmarks and models.
+# This script runs evaluations for different benchmarks and models.
+# It supports Reasoning Bank (text or multimodal) injection.
 #
 # Usage:
-#   ./run_baseline.sh --eval_type <type> --domain <domain> --model <model> [options]
+#   ./run_agent.sh --eval_type <type> --domain <domain> --model <model> [options]
 #
 # Examples:
-#   ./run_baseline.sh --eval_type mmina --domain shopping --model qwen2.5-vl
-#   ./run_baseline.sh --eval_type mind2web --domain test_website --model ui-tars
-#   ./run_baseline.sh --eval_type webvoyager --domain test --model claude
-#
-# To add new models:
-#   Edit the create_direct_vllm_model function in agent/llm_config.py
-#   Add your model to the model_name_map and model_server_map dictionaries
+#   ./run_agent.sh --eval_type webvoyager --domain Amazon --model qwen2.5-vl \
+#     --grounding_model_name ui-ins-7b --grounding_mode force \
+#     --use_reasoning_bank --reasoning_bank_multimodal \
+#     --reasoning_bank_path memory/reasoning_bank_Amazon.jsonl \
+#     --reasoning_index_base memory_index/reasoning_bank_mm --reasoning_top_k 2
 # ==============================================================================
 
 # Default values
@@ -23,7 +22,7 @@ EVAL_TYPE="mmina"
 DOMAIN="shopping"
 MODEL="qwen2.5-vl"
 GROUNDING_MODEL="ui-ins-7b"  # Default grounding model
-TOOL_MODEL=""                # Optional tool LLM override (defaults to qwen2.5-vl in code)
+TOOL_MODEL=""                # Optional tool LLM override (defaults handled in code)
 GROUNDING_MODE="auto"        # auto|prefer|force|off
 MAX_STEPS=15
 MAX_OBS_LENGTH=8192
@@ -31,6 +30,13 @@ RESULT_DIR="results"
 USE_MEMORY=false
 USE_CONTINUOUS_MEMORY=false
 COLLECT_TRAINING_DATA=false
+SAVE_EXAMPLES_MEMORY=false
+USE_REASONING_BANK=false
+REASONING_BANK_PATH=""
+REASONING_TOP_K=""
+REASONING_DOMAIN_FILTER=""
+REASONING_INDEX_BASE=""
+REASONING_BANK_MULTIMODAL=false
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,6 +82,10 @@ while [[ $# -gt 0 ]]; do
             COLLECT_TRAINING_DATA=true
             shift
             ;;
+        --save_examples_memory)
+            SAVE_EXAMPLES_MEMORY=true
+            shift
+            ;;
         --use_reasoning_bank)
             USE_REASONING_BANK=true
             shift
@@ -96,6 +106,10 @@ while [[ $# -gt 0 ]]; do
             REASONING_INDEX_BASE="$2"
             shift 2
             ;;
+        --reasoning_bank_multimodal)
+            REASONING_BANK_MULTIMODAL=true
+            shift
+            ;;
         --max_steps)
             MAX_STEPS="$2"
             shift 2
@@ -108,18 +122,25 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --eval_type TYPE          Evaluation type (mmina, mind2web, webvoyager)"
-            echo "  --domain DOMAIN           Domain for evaluation"
-            echo "  --model MODEL             Model to use for agent (default: qwen2.5-vl)"
-            echo "  --grounding_model_name MODEL  Model to use for grounding (default: ui-ins-7b)"
-            echo "  --tool_model_name MODEL   Model to use for tool LLM (default: qwen2.5-vl)"
-            echo "  --grounding_mode MODE     Grounding usage: auto|prefer|force|off (default: auto)"
-            echo "  --max_steps N             Maximum steps per task (default: 15)"
-            echo "  --result_dir DIR          Results directory (default: results)"
-            echo "  --use_memory              Enable experience memory"
-            echo "  --use_continuous_memory   Enable continuous memory"
-            echo "  --collect_training_data   Collect training data during evaluation"
-            echo "  --help, -h                Show this help message"
+            echo "  --eval_type TYPE               Evaluation type (mmina, mind2web, webvoyager)"
+            echo "  --domain DOMAIN                Domain for evaluation"
+            echo "  --model MODEL                  Model to use for agent (default: qwen2.5-vl)"
+            echo "  --grounding_model_name MODEL   Model to use for grounding (default: ui-ins-7b)"
+            echo "  --tool_model_name MODEL        Model to use for tool LLM (default: qwen2.5-vl)"
+            echo "  --grounding_mode MODE          Grounding usage: auto|prefer|force|off (default: auto)"
+            echo "  --max_steps N                  Maximum steps per task (default: 15)"
+            echo "  --result_dir DIR               Results directory (default: results)"
+            echo "  --use_memory                   Enable experience memory"
+            echo "  --use_continuous_memory        Enable continuous memory"
+            echo "  --collect_training_data        Collect training data during evaluation"
+            echo "  --save_examples_memory         Save trajectory examples for future distillation"
+            echo "  --use_reasoning_bank           Enable reasoning bank retrieval"
+            echo "  --reasoning_bank_path PATH     Path to reasoning bank JSONL"
+            echo "  --reasoning_top_k N            Number of items to inject (default: 2)"
+            echo "  --reasoning_domain_filter BOOL Filter by current domain (default: True)"
+            echo "  --reasoning_index_base PATH    Reasoning bank FAISS index base path"
+            echo "  --reasoning_bank_multimodal    Use multimodal reasoning bank (text + images)"
+            echo "  --help, -h                     Show this help message"
             echo ""
             echo "Supported Evaluation Types & Domains:"
             echo "  mmina:       shopping, wikipedia, normal, multi567, compare, multipro"
@@ -131,8 +152,6 @@ while [[ $# -gt 0 ]]; do
             echo "Supported Models:"
             echo "  qwen2.5-vl, qwen2-vl, qwen2.5-vl-32b, ui-tars, ui-ins-7b, ui-ins-32b,"
             echo "  cogagent, websight, gemini, claude, gpt-4o"
-            echo ""
-            echo "Note: To add new models, edit create_direct_vllm_model() in agent/llm_config.py"
             exit 0
             ;;
         *)
@@ -196,7 +215,11 @@ if [ "$USE_CONTINUOUS_MEMORY" = true ]; then
 fi
 
 if [ "$COLLECT_TRAINING_DATA" = true ]; then
-    CMD="$CMD --collect_training_data --save_examples_memory"
+    CMD="$CMD --collect_training_data"
+fi
+
+if [ "$SAVE_EXAMPLES_MEMORY" = true ]; then
+    CMD="$CMD --save_examples_memory"
 fi
 
 # Reasoning bank flags
@@ -215,10 +238,17 @@ fi
 if [ -n "$REASONING_INDEX_BASE" ]; then
     CMD="$CMD --reasoning_index_base \"$REASONING_INDEX_BASE\""
 fi
+if [ "$REASONING_BANK_MULTIMODAL" = true ]; then
+    CMD="$CMD --reasoning_bank_multimodal True"
+    # If user didn't specify an index base, use multimodal default
+    if [ -z "$REASONING_INDEX_BASE" ]; then
+        CMD="$CMD --reasoning_index_base \"memory_index/reasoning_bank_mm\""
+    fi
+fi
 
 # Print configuration
 echo "============================================"
-echo "GUI-Agent Baseline Evaluation"
+echo "GUI-Agent Runner"
 echo "============================================"
 echo "Evaluation Type: $EVAL_TYPE"
 echo "Domain:          $DOMAIN"
@@ -230,7 +260,8 @@ echo "Max Steps:       $MAX_STEPS"
 echo "Result Dir:      $FULL_RESULT_DIR"
 echo "Use Memory:      $USE_MEMORY"
 echo "Use Continuous Memory: $USE_CONTINUOUS_MEMORY"
-echo "Collect Data:    $COLLECT_TRAINING_DATA"
+echo "Use Reasoning Bank:    $USE_REASONING_BANK"
+echo "Reasoning Bank MM:     $REASONING_BANK_MULTIMODAL"
 echo "============================================"
 echo ""
 echo "Running command:"
@@ -251,14 +282,15 @@ eval $CMD
 if [ $? -eq 0 ]; then
     echo ""
     echo "============================================"
-    echo "Evaluation completed successfully!"
+    echo "Run completed successfully!"
     echo "Results saved to: $FULL_RESULT_DIR"
     echo "============================================"
 else
     echo ""
     echo "============================================"
-    echo "Evaluation failed with exit code $?"
+    echo "Run failed with exit code $?"
     echo "============================================"
     exit 1
 fi
+
 
