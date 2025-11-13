@@ -35,6 +35,7 @@ from tools.web_search_tools import WebSearchTool
 
 from arc_memo.concept_mem.concept import ConceptMemory
 from arc_memo.concept_mem.select_simple import ConceptSelector, render_concepts_as_suggestions
+from memory.reasoning_bank import ReasoningBank
 
 
 def resize_image_base64(base64_string: str) -> str:
@@ -135,6 +136,26 @@ class FunctionCallAgent:
             self.selector.precompute_cue_embeddings(self.concept_memory)
         else:
             self.concept_memory, self.selector = None, None
+        # Initialize reasoning bank (optional)
+        self.reasoning_bank = None
+        if hasattr(self.args, 'use_reasoning_bank') and self.args.use_reasoning_bank:
+            try:
+                use_mm = getattr(self.args, 'reasoning_bank_multimodal', False)
+                bank_path = getattr(self.args, 'reasoning_bank_path', 'memory/reasoning_bank.jsonl')
+                index_base = getattr(self.args, 'reasoning_index_base', 'memory_index/reasoning_bank_text')
+                
+                # Use multimodal paths if enabled
+                if use_mm:
+                    bank_path = getattr(self.args, 'reasoning_bank_path', 'memory/reasoning_bank_mm.jsonl')
+                    index_base = getattr(self.args, 'reasoning_index_base', 'memory_index/reasoning_bank_mm')
+                
+                self.reasoning_bank = ReasoningBank(
+                    bank_path=bank_path,
+                    index_base_path=index_base,
+                    use_multimodal=use_mm
+                )
+            except Exception as e:
+                self.reasoning_bank = None
         
         # Store analysis results and map search context for next steps
         self.last_analysis_result = None
@@ -608,6 +629,109 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                 if 'image' in obs:
                     # Generate a description of the current page using LLM
                     page_description = self._generate_page_description(obs["image"])
+                    # Inject reasoning bank hints at the first turn when enabled
+                    if getattr(self.args, 'use_reasoning_bank', False) and self.reasoning_bank is not None:
+                        try:
+                            query_text = f"{self.args.domain}: {current_task}\n{page_description}"
+                            top_k = getattr(self.args, 'reasoning_top_k', 2)
+                            domain_filter = self.args.domain if getattr(self.args, 'reasoning_domain_filter', True) else None
+                            
+                            # Use multimodal query if bank supports it
+                            query_image = obs['image'] if self.reasoning_bank.use_multimodal else None
+                            
+                            idx_scores = []
+                            if top_k >= 2:
+                                # Retrieve one success and one failure when possible
+                                succ = self.reasoning_bank.retrieve(
+                                    query_text=query_text, top_k=1, domain=domain_filter, 
+                                    label="success", query_image_base64=query_image
+                                )
+                                fail = self.reasoning_bank.retrieve(
+                                    query_text=query_text, top_k=1, domain=domain_filter, 
+                                    label="failure", query_image_base64=query_image
+                                )
+                                # De-duplicate if same index is returned
+                                seen = set()
+                                for pair in succ + fail:
+                                    if pair and pair[0] not in seen:
+                                        idx_scores.append(pair)
+                                        seen.add(pair[0])
+                                # Backfill if one side is empty: prefer the other label
+                                remaining = max(0, top_k - len(idx_scores))
+                                if remaining > 0:
+                                    if not succ:
+                                        more = self.reasoning_bank.retrieve(
+                                            query_text=query_text, top_k=top_k * 3, domain=domain_filter, 
+                                            label="failure", query_image_base64=query_image
+                                        )
+                                        for pair in more:
+                                            if pair and pair[0] not in seen:
+                                                idx_scores.append(pair)
+                                                seen.add(pair[0])
+                                                if len(idx_scores) >= top_k:
+                                                    break
+                                    elif not fail:
+                                        more = self.reasoning_bank.retrieve(
+                                            query_text=query_text, top_k=top_k * 3, domain=domain_filter, 
+                                            label="success", query_image_base64=query_image
+                                        )
+                                        for pair in more:
+                                            if pair and pair[0] not in seen:
+                                                idx_scores.append(pair)
+                                                seen.add(pair[0])
+                                                if len(idx_scores) >= top_k:
+                                                    break
+                                # If still short, use general retrieval to fill remaining
+                                if len(idx_scores) < top_k:
+                                    more = self.reasoning_bank.retrieve(
+                                        query_text=query_text, top_k=top_k * 3, domain=domain_filter,
+                                        query_image_base64=query_image
+                                    )
+                                    for pair in more:
+                                        if pair and pair[0] not in seen:
+                                            idx_scores.append(pair)
+                                            seen.add(pair[0])
+                                            if len(idx_scores) >= top_k:
+                                                break
+                            if not idx_scores:
+                                # Fallback to default retrieval
+                                idx_scores = self.reasoning_bank.retrieve(
+                                    query_text=query_text, top_k=top_k, domain=domain_filter,
+                                    query_image_base64=query_image
+                                )
+                            # Log retrieved indices and quick labels for traceability
+                            try:
+                                retrieved_info = []
+                                for i, score in idx_scores[:top_k]:
+                                    it = self.reasoning_bank.items[i] if 0 <= i < len(self.reasoning_bank.items) else {}
+                                    retrieved_info.append({
+                                        "index": int(i),
+                                        "score": float(score),
+                                        "label": it.get("label", ""),
+                                        "title": it.get("title", "")[:80] if "title" in it else it.get("key_takeaway", "")[:80],
+                                        "task_id": it.get("task_id", "")
+                                    })
+                                self.logger.info(f"[ReasoningBank] retrieved={retrieved_info}")
+                            except Exception:
+                                pass
+                            
+                            # Use multimodal hints if available, otherwise text-only
+                            if self.reasoning_bank.use_multimodal:
+                                hints_content = self.reasoning_bank.format_hints_multimodal(
+                                    idx_scores[:top_k], max_images_per_hint=1
+                                )
+                                if hints_content:
+                                    self.logger.info(f"[ReasoningBank] injected multimodal hints (count={len(hints_content)})")
+                                    messages.append({'role': 'user', 'content': hints_content})
+                            else:
+                                hints_text = self.reasoning_bank.format_hints(idx_scores[:top_k])
+                                if hints_text:
+                                    # Log the final hint text injected to the prompt
+                                    self.logger.info(f"[ReasoningBank] injected hints:\n{hints_text}")
+                                    messages.append({'role': 'user', 'content': hints_text})
+                        except Exception as e:
+                            self.logger.warning(f"[ReasoningBank] injection failed: {e}")
+                            pass
                     # Add the current screenshot with generated description
                     messages.append({
                         'role': 'user',

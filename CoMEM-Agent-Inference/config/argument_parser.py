@@ -117,6 +117,20 @@ def config() -> argparse.Namespace:
     parser.add_argument("--instruction_jsons", type=str, nargs='+', default=[], 
                        help="jsons to use for example retrieval")
     
+    # Reasoning Bank configuration
+    parser.add_argument("--use_reasoning_bank", type=bool, default=False,
+                        help="Enable retrieval of distilled reasoning items")
+    parser.add_argument("--reasoning_bank_path", type=str, default="memory/reasoning_bank.jsonl",
+                        help="Path to reasoning bank JSONL")
+    parser.add_argument("--reasoning_top_k", type=int, default=2,
+                        help="Number of reasoning items to inject at the first turn")
+    parser.add_argument("--reasoning_domain_filter", type=bool, default=True,
+                        help="Filter retrieved items by current domain")
+    parser.add_argument("--reasoning_index_base", type=str, default="memory_index/reasoning_bank_text",
+                        help="Base path (without extension) for the FAISS index of the reasoning bank")
+    parser.add_argument("--reasoning_bank_multimodal", type=bool, default=False,
+                        help="Use multimodal reasoning bank with key step identification and screenshots")
+    
     # Example configuration
     parser.add_argument("--test_start_idx", type=int, default=0)
     parser.add_argument("--test_end_idx", type=int, default=10000)

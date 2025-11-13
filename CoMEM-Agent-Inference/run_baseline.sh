@@ -76,6 +76,26 @@ while [[ $# -gt 0 ]]; do
             COLLECT_TRAINING_DATA=true
             shift
             ;;
+        --use_reasoning_bank)
+            USE_REASONING_BANK=true
+            shift
+            ;;
+        --reasoning_bank_path)
+            REASONING_BANK_PATH="$2"
+            shift 2
+            ;;
+        --reasoning_top_k)
+            REASONING_TOP_K="$2"
+            shift 2
+            ;;
+        --reasoning_domain_filter)
+            REASONING_DOMAIN_FILTER="$2"
+            shift 2
+            ;;
+        --reasoning_index_base)
+            REASONING_INDEX_BASE="$2"
+            shift 2
+            ;;
         --max_steps)
             MAX_STEPS="$2"
             shift 2
@@ -177,6 +197,23 @@ fi
 
 if [ "$COLLECT_TRAINING_DATA" = true ]; then
     CMD="$CMD --collect_training_data --save_examples_memory"
+fi
+
+# Reasoning bank flags
+if [ "$USE_REASONING_BANK" = true ]; then
+    CMD="$CMD --use_reasoning_bank True"
+fi
+if [ -n "$REASONING_BANK_PATH" ]; then
+    CMD="$CMD --reasoning_bank_path \"$REASONING_BANK_PATH\""
+fi
+if [ -n "$REASONING_TOP_K" ]; then
+    CMD="$CMD --reasoning_top_k \"$REASONING_TOP_K\""
+fi
+if [ -n "$REASONING_DOMAIN_FILTER" ]; then
+    CMD="$CMD --reasoning_domain_filter \"$REASONING_DOMAIN_FILTER\""
+fi
+if [ -n "$REASONING_INDEX_BASE" ]; then
+    CMD="$CMD --reasoning_index_base \"$REASONING_INDEX_BASE\""
 fi
 
 # Print configuration

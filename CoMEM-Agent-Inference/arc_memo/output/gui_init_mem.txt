@@ -1,0 +1,22 @@
+## routine
+- concept: search_and_filter
+  cues:
+    - user wants to find items by keywords
+    - filter options are visible
+    - user wants to find specific items
+    - search bar present
+    - filters available
+  implementation:
+    - open search interface
+    - enter query and submit
+    - apply relevant filters
+    - review results
+    - display search bar
+    - provide dropdown filters
+    - implement search function with debounce
+    - apply filters on user selection
+    - update results dynamically
+- lower usage concepts: [account_creation, error_feedback, error_handler_routine, feedback_submission, user_account_creation, user_profile_editing_routine]
+
+## structure
+- lower usage concepts: [cart_management, context_menu, data_filter, data_search, form_handler_structure, modal_window_navigation, navigation_structure, pagination, search_filter]
