@@ -25,11 +25,12 @@ from actions import (
     create_none_action,
     create_key_press_action,
     create_goto_url_action,
+    create_go_back_action,
     parse_action_json,
     # validate_action
 )
 from .llm_config import create_direct_model, load_tool_llm
-from tools.gui_tools import ClickTool, TypeTool, ScrollTool, WaitTool, StopTool, PressKeyTool, PageGotoTool, SelectionTool
+from tools.gui_tools import ClickTool, TypeTool, ScrollTool, WaitTool, StopTool, PressKeyTool, PageGotoTool, SelectionTool, GoBackTool
 from tools.analysis_tools import MapSearchTool, ContentAnalyzerTool
 from tools.web_search_tools import WebSearchTool
 
@@ -80,6 +81,7 @@ class FunctionCallAgent:
     
         self.args = args
         self.logger = logging.getLogger("logger")
+        self.current_step = 0
         
         # Initialize function map for tools
         self.function_map = {}
@@ -176,6 +178,7 @@ class FunctionCallAgent:
             'press_key',
             'scroll',
             'wait',
+            'go_back',
             'stop',
             'map_search',
             'content_analyzer',
@@ -195,6 +198,7 @@ class FunctionCallAgent:
             'scroll': ScrollTool,
             'wait': WaitTool,
             'stop': StopTool,
+            'go_back': GoBackTool,
             'press_key': PressKeyTool,
             # Analysis tools
             'map_search': MapSearchTool,
@@ -238,6 +242,7 @@ class FunctionCallAgent:
             'scroll': ScrollTool,
             'wait': WaitTool,
             'stop': StopTool,
+            'go_back': GoBackTool,
             'press_key': PressKeyTool,
             # Analysis tools
             'map_search': MapSearchTool,
@@ -472,6 +477,67 @@ Actions to evaluate:
         recent_obs = trajectory[0]
         return recent_obs['observation']['image']
     
+    def _detect_repetition_and_no_progress(self, trajectory: Trajectory, meta_data: Dict[str, Any]) -> Optional[str]:
+        """Detect if the last action made no progress (same URL and screenshot) or is repeating."""
+        try:
+            if not trajectory or len(trajectory) < 2:
+                return None
+            last_state = trajectory[-1]
+            prev_state = trajectory[-2]
+            # URL comparison (from info.page.url if available)
+            last_url = None
+            prev_url = None
+            try:
+                if isinstance(last_state, dict) and 'info' in last_state and 'page' in last_state['info']:
+                    last_url = getattr(last_state['info']['page'], 'url', None)
+                if isinstance(prev_state, dict) and 'info' in prev_state and 'page' in prev_state['info']:
+                    prev_url = getattr(prev_state['info']['page'], 'url', None)
+            except Exception:
+                pass
+            # Image comparison (base64 exact match)
+            last_img = last_state.get('observation', {}).get('image') if isinstance(last_state, dict) else None
+            prev_img = prev_state.get('observation', {}).get('image') if isinstance(prev_state, dict) else None
+            url_same = (last_url is not None and prev_url is not None and last_url == prev_url)
+            img_same = (last_img is not None and prev_img is not None and last_img == prev_img)
+            
+            # Log detection details
+            self.logger.debug(f"[StuckDetection] URL same: {url_same}, Image same: {img_same}")
+            if last_url and prev_url:
+                self.logger.debug(f"[StuckDetection] URLs: {prev_url[:80]} -> {last_url[:80]}")
+            
+            # Repetition detection from textual action history
+            repeated_count = 0
+            last_action_text = None
+            if meta_data and 'action_history' in meta_data:
+                ah = meta_data['action_history']
+                if isinstance(ah, list) and len(ah) >= 2:
+                    last_action_text = ah[-1]
+                    # Count consecutive same action strings from the end
+                    ref = ah[-1]
+                    for s in reversed(ah):
+                        if s == ref:
+                            repeated_count += 1
+                        else:
+                            break
+                    if repeated_count >= 2:
+                        self.logger.debug(f"[StuckDetection] Action repeated {repeated_count} times: {last_action_text[:100]}")
+            
+            # If no progress or repeated actions, craft feedback
+            if (url_same and img_same) or repeated_count >= 2:
+                parts = []
+                if url_same and img_same:
+                    parts.append("The last action did not change the page (URL and screenshot unchanged).")
+                if repeated_count >= 2 and last_action_text:
+                    parts.append(f"The action was repeated {repeated_count} times: {last_action_text}")
+                if meta_data and 'error_message' in meta_data and meta_data['error_message']:
+                    parts.append(f"Environment feedback: {meta_data['error_message']}")
+                parts.append("Do NOT repeat the same action/target. Try a different strategy (e.g., go_back to the previous page, click a different element, scroll, type into inputs, press Enter, or use content_analyzer).")
+                return " ".join(parts)
+        except Exception as e:
+            self.logger.error(f"[StuckDetection] Error in detection: {e}")
+            return None
+        return None
+    
     def _generate_action_history_summary(self, intent: str, action_history: List[str], trajectory: Trajectory) -> Optional[str]:
         """Generate a summary and reflection on the last 5 actions using tool LLM."""
         if not action_history or not self.tool_llm or not trajectory:
@@ -518,7 +584,7 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
             analysis_summary = self.last_analysis_result
             messages.append({
                 'role': 'user',
-                'content': analysis_summary
+                'content': f"**Content analysis results:** {analysis_summary}"
             })
             # Clear the analysis result after using it
             self.last_analysis_result = None
@@ -583,20 +649,72 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
         # Add action history
         if meta_data and 'action_history' in meta_data:
             if self.args.use_history:
+                self.logger.info("[Reflexion] use_history=True, generating action history reflection...")
                 action_history = meta_data['action_history']
-                history_summary = self._generate_action_history_summary(action_history, trajectory)
+                history_summary = self._generate_action_history_summary(intent, action_history, trajectory)
                 if history_summary:
                     meta_data['step_history_reflection'] = history_summary
+                    self.logger.info(f"[Reflexion] Generated reflection:\n{history_summary}")
                     messages.append({
                         'role': 'user',
-                        'content': history_summary
+                        'content': f"**Reflection summary:** {history_summary}"
                     })
+                else:
+                    self.logger.info("[Reflexion] No reflection generated (insufficient history)")
             action_number_left = getattr(self.args, 'max_steps', 15) - len(meta_data['action_history'])
             if action_number_left > 0:
                 messages.append({
                     'role': 'user',
                     'content': f"ACTION NUMBER LEFT: You have **{action_number_left} actions left**, You MUST finish the task within the remaining actions! If the left action number is 1, YOU MUST yield the STOP action and provide the answer!"
                 })
+            # Inject stuck/repetition feedback when no progress or repeated actions are detected
+            feedback = self._detect_repetition_and_no_progress(trajectory, meta_data)
+            if feedback:
+                self.logger.warning(f"[StuckDetection] Detected issue: {feedback}")
+                messages.append({
+                    'role': 'user',
+                    'content': f"Feedback: {feedback}"
+                })
+            else:
+                self.logger.info("[StuckDetection] No stuck/repetition detected")
+                
+            # Inject a compact visual history: last few (screenshot, action) pairs before current
+            try:
+                history_window = 3
+                # Collect all observation images in order
+                all_images = [i['observation']['image'] for i in trajectory if isinstance(i, dict) and 'observation' in i]
+                # Exclude the most recent image which will be added as current state below
+                past_images = all_images[:-1] if len(all_images) > 1 else []
+                past_actions = meta_data.get('action_history', [])
+                if past_images and past_actions:
+                    # Align: action[i] was taken from state[i] and led to state[i+1]
+                    # We want to show: pre-action image (state[i]) and the action[i], and later the current image (state[t])
+                    actions_count = len(past_actions)
+                    # We can include the last action (actions_count-1) because we show its pre-action image (state[actions_count-1]),
+                    # and the resulting current image (state[actions_count]) will be shown separately below.
+                    max_action_idx = actions_count - 1
+                    if max_action_idx >= 0:
+                        min_action_idx = max(0, max_action_idx - (history_window - 1))
+                        indices = list(range(min_action_idx, max_action_idx + 1))
+                        pair_count = len(indices)
+                        # Safety: ensure we have enough images (need image at j for pre-action image)
+                        if pair_count > 0 and len(all_images) >= (indices[-1] + 1):
+                            content_items = [{"type": "text", "text": f"Here are the previous {pair_count} steps (last 1 step is the most recent):"}]
+                            # Iterate from oldest to newest within the window
+                            for idx, j in enumerate(indices):
+                                pre_img = all_images[j]  # Image before taking action j
+                                action_text = past_actions[j]
+                                last_n = pair_count - idx  # Count down: 3, 2, 1
+                                # Image first (result of the action), then the action text
+                                content_items.append({
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:image/png;base64,{pre_img}"}
+                                })
+                                content_items.append({"type": "text", "text": f"Last {last_n} step - action: {action_text}"})
+                            messages.append({'role': 'user', 'content': content_items})
+                            self.logger.info(f"[History] Injected {pair_count} (image, action) pairs into prompt")
+            except Exception as e:
+                self.logger.warning(f"[History] Failed to inject visual history: {e}")
                 
         # Add experience action suggestions
         if self.args.experience_action_suggestions:
@@ -633,66 +751,14 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                             # Use multimodal query if bank supports it
                             query_image = obs['image'] if self.reasoning_bank.use_multimodal else None
                             
-                            idx_scores = []
-                            if top_k >= 2:
-                                # Retrieve one success and one failure when possible
-                                succ = self.reasoning_bank.retrieve(
-                                    query_text=query_text, top_k=1, domain=domain_filter, 
-                                    label="success", query_image_base64=query_image
-                                )
-                                fail = self.reasoning_bank.retrieve(
-                                    query_text=query_text, top_k=1, domain=domain_filter, 
-                                    label="failure", query_image_base64=query_image
-                                )
-                                # De-duplicate if same index is returned
-                                seen = set()
-                                for pair in succ + fail:
-                                    if pair and pair[0] not in seen:
-                                        idx_scores.append(pair)
-                                        seen.add(pair[0])
-                                # Backfill if one side is empty: prefer the other label
-                                remaining = max(0, top_k - len(idx_scores))
-                                if remaining > 0:
-                                    if not succ:
-                                        more = self.reasoning_bank.retrieve(
-                                            query_text=query_text, top_k=top_k * 3, domain=domain_filter, 
-                                            label="failure", query_image_base64=query_image
-                                        )
-                                        for pair in more:
-                                            if pair and pair[0] not in seen:
-                                                idx_scores.append(pair)
-                                                seen.add(pair[0])
-                                                if len(idx_scores) >= top_k:
-                                                    break
-                                    elif not fail:
-                                        more = self.reasoning_bank.retrieve(
-                                            query_text=query_text, top_k=top_k * 3, domain=domain_filter, 
-                                            label="success", query_image_base64=query_image
-                                        )
-                                        for pair in more:
-                                            if pair and pair[0] not in seen:
-                                                idx_scores.append(pair)
-                                                seen.add(pair[0])
-                                                if len(idx_scores) >= top_k:
-                                                    break
-                                # If still short, use general retrieval to fill remaining
-                                if len(idx_scores) < top_k:
-                                    more = self.reasoning_bank.retrieve(
-                                        query_text=query_text, top_k=top_k * 3, domain=domain_filter,
-                                        query_image_base64=query_image
-                                    )
-                                    for pair in more:
-                                        if pair and pair[0] not in seen:
-                                            idx_scores.append(pair)
-                                            seen.add(pair[0])
-                                            if len(idx_scores) >= top_k:
-                                                break
+                            # Pure top-k retrieval without label balancing
+                            idx_scores = self.reasoning_bank.retrieve(
+                                query_text=query_text, top_k=top_k, domain=domain_filter,
+                                query_image_base64=query_image
+                            )
+                            # If nothing returned, no-op; fallback handled below if needed
                             if not idx_scores:
-                                # Fallback to default retrieval
-                                idx_scores = self.reasoning_bank.retrieve(
-                                    query_text=query_text, top_k=top_k, domain=domain_filter,
-                                    query_image_base64=query_image
-                                )
+                                idx_scores = []
                             # Log retrieved indices and quick labels for traceability
                             try:
                                 retrieved_info = []
@@ -712,10 +778,20 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                             # Use multimodal hints if available, otherwise text-only
                             if self.reasoning_bank.use_multimodal:
                                 hints_content = self.reasoning_bank.format_hints_multimodal(
-                                    idx_scores[:top_k], max_images_per_hint=1
+                                    idx_scores[:top_k], max_images_per_hint=2
                                 )
                                 if hints_content:
                                     self.logger.info(f"[ReasoningBank] injected multimodal hints (count={len(hints_content)})")
+                                    # Log full key takeaways and image paths for debugging
+                                    try:
+                                        for i, score in idx_scores[:top_k]:
+                                            it = self.reasoning_bank.items[i] if 0 <= i < len(self.reasoning_bank.items) else {}
+                                            takeaway = it.get("key_takeaway", "")
+                                            img_path = it.get("after_image_path") or it.get("state_image_path", "")
+                                            self.logger.info(f"  [{i}] {it.get('label', '')} | {takeaway}")
+                                            self.logger.info(f"       image: {img_path}")
+                                    except Exception:
+                                        pass
                                     messages.append({'role': 'user', 'content': hints_content})
                             else:
                                 hints_text = self.reasoning_bank.format_hints(idx_scores[:top_k])
@@ -726,6 +802,14 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                         except Exception as e:
                             self.logger.warning(f"[ReasoningBank] injection failed: {e}")
                             pass
+                    
+                    # Add SoM legend if available
+                    if 'content_str' in obs:
+                        messages.append({
+                            'role': 'user',
+                            'content': f"**SoM Element Legend** (use these numeric IDs for element_id when possible):\n{obs['content_str']}"
+                        })
+                    
                     # Add the current screenshot with generated description
                     messages.append({
                         'role': 'user',
@@ -771,6 +855,16 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                 func_name = parsed_response['function_call']['name']
                 func_args = parsed_response['function_call']['arguments']
                 
+                # Heuristic: if the intent is to navigate back but model returned a click with "go back" semantics, coerce to go_back
+                try:
+                    desc_lower = str(func_args.get('description', '')).lower()
+                    if func_name in ['click', 'selection'] and any(phrase in desc_lower for phrase in [
+                        'go back', 'back to', 'navigate back', 'return to previous page', 'previous page'
+                    ]):
+                        return create_go_back_action()
+                except Exception:
+                    pass
+                
                 # Handle different function calls using the actions module
                 if func_name == 'click':
                     return create_click_action(
@@ -804,6 +898,8 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                         seconds=2.0,  # Default as requested
                         reasoning=func_args.get('reasoning', '')
                     )
+                elif func_name == 'go_back':
+                    return create_go_back_action()
                 elif func_name == 'press_key':
                     return create_key_press_action(
                         key_comb=func_args.get('key', 'enter'),
@@ -942,6 +1038,7 @@ Available actions:
 - selection: Select an option from a dropdown menu by describing what you want to select
 - type: Type text into input fields by describing the field
 - press_key: Press specific keys (enter, delete, space, etc.)
+- go_back: Navigate back to the previous page
 - scroll: Scroll the page in different directions (up, down, left, right)
 - wait: Wait for a specified number of seconds
 - stop: Stop the task and provide final answer
@@ -950,7 +1047,7 @@ Available actions:
 
 Parse the given content and return a key-value list with the following structure:
 
-action_type: click|selection|type|press_key|scroll|wait|stop|map_search|content_analyzer
+action_type: click|selection|type|press_key|go_back|scroll|wait|stop|map_search|content_analyzer
 element_id: id of the element to interact with (for click, selection and type action)
 coords: coordinates of the element to interact with (for click, selection and type action), in the format of "<point>x1 y1</point>", and it should be valid with two numbers, without any other text!
 description: description of what to click or select (for click and selection action)
@@ -1057,7 +1154,7 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
             key_list = ['action_type', 'element_id', 'reasoning', 'coords',
                         'description', 
                         'text', 'field_description', 
-                        'page_name', 'url'
+                        'page_name', 'url',
                         'query',
                         'key', 'direction', 'seconds', 'answer']
             for line in result.strip().splitlines():
@@ -1086,6 +1183,16 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
             if pure_text:
                 return {'name': action_data['action_type'], 'arguments': {'reasoning': action_data['reasoning'],
                                                                           'description': action_data.get('description', '')}}
+            
+            # Heuristic: coerce to go_back when NL indicates back navigation but action parsed as click/selection
+            try:
+                desc_lower = str(action_data.get('description', '')).lower()
+                if action_type in ['click', 'selection'] and any(phrase in desc_lower for phrase in [
+                    'go back', 'back to', 'navigate back', 'return to previous page', 'previous page'
+                ]):
+                    return create_go_back_action()
+            except Exception:
+                pass
             
             if action_data['action_type'] == 'goto_url' and 'url' not in action_data:
                 page_name = action_data.get('page_name', '')
@@ -1172,6 +1279,8 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
                     seconds=float(action_data.get('seconds', 2.0)),
                     reasoning=reasoning
                 )
+            elif action_type == 'go_back':
+                return create_go_back_action()
             elif action_type == 'stop':
                 return create_stop_action(
                     answer=action_data.get('answer', 'Task completed'),

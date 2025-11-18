@@ -4,6 +4,7 @@ import PIL.Image as Image
 from io import BytesIO
 import base64
 from browser_env.grounding_model import get_coords_with_2stage_grounding
+from playwright.sync_api import TimeoutError as PWTimeoutError
 
 
 def _parse_point(coords_text: str):
@@ -17,6 +18,53 @@ def _parse_point(coords_text: str):
         return int(m.group(1)), int(m.group(2))
     except Exception:
         return None
+
+
+
+def _click_prefer_clickable(page, x, y):
+    """
+    Move/click at (x, y), preferring the nearest clickable ancestor under the point.
+    If a popup opens, switch context to it; otherwise, wait briefly for SPA changes.
+    """
+    js = """
+    ([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return null;
+      const target = el.closest('a,button,[role="button"],input,textarea,select') || el;
+      const r = target.getBoundingClientRect();
+      return { x: Math.floor(r.left + r.width/2), y: Math.floor(r.top + r.height/2),
+               tag: target.tagName, href: target.href || '' };
+    }
+    """
+    try:
+        info = page.evaluate(js, [int(x), int(y)])
+    except Exception:
+        info = None
+    if info:
+        page.mouse.move(info["x"], info["y"])
+        page.mouse.click(info["x"], info["y"])
+        try:
+            popup = page.wait_for_event("popup", timeout=1000)
+            try:
+                popup.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:
+                pass
+            return popup
+        except PWTimeoutError:
+            pass
+        try:
+            page.wait_for_timeout(800)
+        except Exception:
+            pass
+        return page
+    # Fallback to direct click
+    page.mouse.move(int(x), int(y))
+    page.mouse.click(int(x), int(y))
+    try:
+        page.wait_for_timeout(500)
+    except Exception:
+        pass
+    return page
 
 
 
@@ -91,8 +139,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                         vp = page.viewport_size
                         final_coords = (center[0] * vp["width"], center[1] * vp["height"])
                         if final_coords != (0.0, 0.0):  # Validate we got a real center
-                            page.mouse.move(final_coords[0], final_coords[1])
-                            page.mouse.click(final_coords[0], final_coords[1])
+                            page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
                             print(f"Clicked at element center {final_coords} for element_id={element_id} ({description})")
                             used_direct_center = True
                     except Exception:
@@ -156,7 +203,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                     final_coords = (coords[0], coords[1]) if coords else (0, 0)
                     print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
             
-            page.mouse.click(final_coords[0], final_coords[1])
+            page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
             print(f"Clicked at coordinates {final_coords} for element: {description}")
 
         elif action_type == ActionTypes.SELECT:
@@ -182,8 +229,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                         vp = page.viewport_size
                         final_coords = (center[0] * vp["width"], center[1] * vp["height"])
                         if final_coords != (0.0, 0.0):  # Validate we got a real center
-                            page.mouse.move(final_coords[0], final_coords[1])
-                            page.mouse.click(final_coords[0], final_coords[1])
+                            page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
                             print(f"Clicked at element center {final_coords} for selection: {description}")
                             used_direct_center = True
                     except Exception:
@@ -214,7 +260,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                     final_coords = (coords[0], coords[1]) if coords else (0, 0)
                     print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
             
-            page.mouse.click(final_coords[0], final_coords[1])
+            page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
             print(f"Clicked at coordinates {final_coords} for element: {description}")
         elif action_type == ActionTypes.TYPE:
             # Handle type action with field description
@@ -267,8 +313,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                             vp = page.viewport_size
                             final_coords = (center[0] * vp["width"], center[1] * vp["height"])
                             if final_coords != (0.0, 0.0):  # Validate we got a real center
-                                page.mouse.move(final_coords[0], final_coords[1])
-                                page.mouse.click(final_coords[0], final_coords[1])
+                                page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
                                 print(f"Clicked at element center {final_coords} for field: {field_description}")
                                 for _ in range(50):
                                     page.keyboard.press("Delete")
@@ -307,7 +352,7 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                         final_coords = (coords[0], coords[1]) if coords else (0, 0)
                         print(f"Warning: Could not match element, using raw coordinates: {final_coords}")
                 
-                page.mouse.click(final_coords[0], final_coords[1])
+                page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
                 print(f"Clicked at coordinates {final_coords} for element: {field_description}")
                 # Clear the field and type the text
                 # page.keyboard.press("Control+a")
@@ -350,6 +395,30 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
             
             page.keyboard.press(key_comb)
             print(f"Pressed key: {key_comb}")
+        
+        elif action_type == ActionTypes.GO_BACK:
+            # Handle go back navigation
+            try:
+                page.go_back(wait_until="domcontentloaded")
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=3000)
+                except Exception:
+                    pass
+                print("Navigated back using history API")
+            except Exception:
+                # Fallback to keyboard shortcut
+                try:
+                    page.keyboard.press("Alt+ArrowLeft")
+                except Exception:
+                    try:
+                        page.keyboard.press("Meta+ArrowLeft")
+                    except Exception:
+                        pass
+                try:
+                    page.wait_for_timeout(800)
+                except Exception:
+                    pass
+            return page
 
         elif action_type == ActionTypes.GOTO_URL:
             # Handle goto URL navigation

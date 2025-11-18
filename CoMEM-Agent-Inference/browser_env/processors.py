@@ -525,7 +525,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
             screenshot_som = np.array(bbox_img)
         except Exception as e:
             self.som_id_info = {}
-            return np.array(screenshot_img)
+            return np.array(screenshot_img), ""
         
-        return screenshot_som
+        return screenshot_som, content_str
         

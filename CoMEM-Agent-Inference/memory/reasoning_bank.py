@@ -380,7 +380,7 @@ class ReasoningBank:
         # Add header
         content_items.append({
             "type": "text",
-            "text": "Reasoning hints (retrieved from similar past experiences):"
+            "text": "Before acting on the current page, consider these retrieved cases (state snapshot + key takeaway):"
         })
         
         for rank, (i, score) in enumerate(indices_scores, 1):
@@ -389,6 +389,8 @@ class ReasoningBank:
             
             it = self.items[i]
             key_takeaway = it.get("key_takeaway", "").strip()
+            pre_hint = it.get("pre_state_hint", "").strip()
+            post_hint = it.get("post_state_hint", "").strip()
             
             if not key_takeaway:
                 # Fallback to legacy format
@@ -404,33 +406,34 @@ class ReasoningBank:
             if key_takeaway:
                 content_items.append({
                     "type": "text",
-                    "text": f"\n{rank}) {key_takeaway}"
+                    "text": f"\n{rank}) Key takeaway: {key_takeaway}"
                 })
+            if pre_hint:
+                content_items.append({"type": "text", "text": f"Pre-state: {pre_hint}"})
+            if post_hint:
+                content_items.append({"type": "text", "text": f"Post-state: {post_hint}"})
             
             # Add images if available
             if max_images_per_hint > 0:
-                after_path = it.get("after_image_path")
-                before_path = it.get("before_image_path")
+                # Resolve paths; prefer explicit fields, fallback to legacy aliases
+                state_path = it.get("after_image_path") or it.get("state_image_path")
+                before_path = it.get("before_image_path") or it.get("context_prev_image_path")
                 
-                # Prefer after image (shows the result)
-                if after_path and os.path.exists(after_path):
-                    try:
-                        img_b64 = _load_image_as_base64(after_path)
-                        content_items.append({
-                            "type": "image_url",
-                            "image_url": {"url": img_b64}
-                        })
-                    except Exception:
-                        pass
+                # Transition annotation
+                content_items.append({"type": "text", "text": "Transition (before → after):"})
                 
-                # Optionally add before image if max_images_per_hint >= 2
+                # Include previous (context) image first
                 if max_images_per_hint >= 2 and before_path and os.path.exists(before_path):
                     try:
                         img_b64 = _load_image_as_base64(before_path)
-                        content_items.append({
-                            "type": "image_url",
-                            "image_url": {"url": img_b64}
-                        })
+                        content_items.append({"type": "image_url", "image_url": {"url": img_b64}})
+                    except Exception:
+                        pass
+                # Include state (current) image
+                if state_path and os.path.exists(state_path):
+                    try:
+                        img_b64 = _load_image_as_base64(state_path)
+                        content_items.append({"type": "image_url", "image_url": {"url": img_b64}})
                     except Exception:
                         pass
         
@@ -565,8 +568,14 @@ def distill_multimodal_reasoning_items(tool_llm,
             continue
         
         # Save images
-        before_img = steps[idx - 1]['screenshot'] if idx > 0 else None
-        after_img = steps[idx]['screenshot']
+        # Preferred semantics: pre = state at step idx, post = state at step idx+1
+        if idx + 1 < len(steps):
+            before_img = steps[idx]['screenshot']
+            after_img = steps[idx + 1]['screenshot']
+        else:
+            # Fallback for last step: pre = idx-1 (if any), post = idx
+            before_img = steps[idx - 1]['screenshot'] if idx > 0 else None
+            after_img = steps[idx]['screenshot']
         
         media_dir = os.path.join(MEDIA_ROOT_DIR, "reasoning_bank", str(task_id))
         os.makedirs(media_dir, exist_ok=True)
@@ -733,8 +742,14 @@ def _extract_key_takeaway_multimodal(tool_llm, prompts_dir: str, task: str,
     response = current_step['response'][:400]
     
     # Images
-    before_img = steps[step_idx - 1]['screenshot'] if step_idx > 0 else None
-    after_img = current_step['screenshot']
+    # Preferred semantics: pre = state at step idx, post = state at step idx+1
+    if step_idx + 1 < len(steps):
+        before_img = steps[step_idx]['screenshot']
+        after_img = steps[step_idx + 1]['screenshot']
+    else:
+        # Fallback for last step: pre = idx-1 (if any), post = idx
+        before_img = steps[step_idx - 1]['screenshot'] if step_idx > 0 else None
+        after_img = steps[step_idx]['screenshot']
     
     if not after_img:
         return None

@@ -7,6 +7,7 @@ from .action_creator import (
     create_stop_action,
     create_key_press_action,
     create_goto_url_action,
+    create_go_back_action,
     create_none_action,
     create_selection_action
 )
@@ -20,6 +21,7 @@ __all__ = [
     'create_stop_action',
     'create_key_press_action',
     'create_goto_url_action',
+    'create_go_back_action',
     'create_none_action',
     'create_selection_action',
     'parse_action_json'

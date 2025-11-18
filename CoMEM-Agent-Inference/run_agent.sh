@@ -29,6 +29,7 @@ MAX_OBS_LENGTH=8192
 RESULT_DIR="results"
 USE_MEMORY=false
 USE_CONTINUOUS_MEMORY=false
+USE_HISTORY=false
 COLLECT_TRAINING_DATA=false
 SAVE_EXAMPLES_MEMORY=false
 USE_REASONING_BANK=false
@@ -77,6 +78,16 @@ while [[ $# -gt 0 ]]; do
         --use_continuous_memory)
             USE_CONTINUOUS_MEMORY=true
             shift
+            ;;
+        --use_history)
+            # Accept either no value (sets true) or an explicit value
+            if [[ -n "$2" && "$2" != --* ]]; then
+                USE_HISTORY="$2"
+                shift 2
+            else
+                USE_HISTORY=true
+                shift
+            fi
             ;;
         --collect_training_data)
             COLLECT_TRAINING_DATA=true
@@ -134,6 +145,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --use_continuous_memory        Enable continuous memory"
             echo "  --collect_training_data        Collect training data during evaluation"
             echo "  --save_examples_memory         Save trajectory examples for future distillation"
+            echo "  --use_history                  Inject step-history reflection each turn"
             echo "  --use_reasoning_bank           Enable reasoning bank retrieval"
             echo "  --reasoning_bank_path PATH     Path to reasoning bank JSONL"
             echo "  --reasoning_top_k N            Number of items to inject (default: 2)"
@@ -214,6 +226,10 @@ if [ "$USE_CONTINUOUS_MEMORY" = true ]; then
     CMD="$CMD --use_continuous_memory True"
 fi
 
+if [ "$USE_HISTORY" = true ] || [ "$USE_HISTORY" = "True" ]; then
+    CMD="$CMD --use_history True"
+fi
+
 if [ "$COLLECT_TRAINING_DATA" = true ]; then
     CMD="$CMD --collect_training_data"
 fi
@@ -260,6 +276,7 @@ echo "Max Steps:       $MAX_STEPS"
 echo "Result Dir:      $FULL_RESULT_DIR"
 echo "Use Memory:      $USE_MEMORY"
 echo "Use Continuous Memory: $USE_CONTINUOUS_MEMORY"
+echo "Use History:     $USE_HISTORY"
 echo "Use Reasoning Bank:    $USE_REASONING_BANK"
 echo "Reasoning Bank MM:     $REASONING_BANK_MULTIMODAL"
 echo "============================================"

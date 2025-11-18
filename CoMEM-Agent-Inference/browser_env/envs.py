@@ -198,19 +198,32 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         """Get the current observation (image screenshot + empty text)"""
         client = self.get_page_client(self.page)
         try:
-            image_obs = self.image_processor.process(self.page, client)
+            image_result = self.image_processor.process(self.page, client)
             text_obs = self.text_processor.process(self.page, client)
         except Exception as e:
-            image_obs = self.image_processor.process(self.page, client)
+            image_result = self.image_processor.process(self.page, client)
             text_obs = self.text_processor.process(self.page, client)
+        
+        # Handle tuple return (image, content_str) or just image
+        if isinstance(image_result, tuple):
+            image_obs, content_str = image_result
+        else:
+            image_obs = image_result
+            content_str = ""
         
         # Convert image to base64 for ContentItem compatibility
         image_base64 = self._numpy_to_base64(image_obs)
         
-        return {
+        obs_dict = {
             "image": image_base64,
             "text": text_obs  # Empty text for now, will be filled with self-reflection, history, etc. later
         }
+        
+        # Add content_str if available
+        if content_str:
+            obs_dict["content_str"] = content_str
+        
+        return obs_dict
 
     @beartype
     def reset(
@@ -334,7 +347,7 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
             page = old_info["page"]
             old_url = page.url
             old_page_content = page.content
-            if old_page_content == page_content:
+            if old_page_content == page_content and self.page.url == old_url:
                 print(f"Page content is the same as the old page content, action failed")
                 reasoning = "Page content is the same as the old page content, action failed"
                 return new_observation, reasoning, terminated, done, old_info, old_url

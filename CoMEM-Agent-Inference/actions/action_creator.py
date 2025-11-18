@@ -141,6 +141,16 @@ def create_goto_url_action(url: str) -> Action:
     }
 
 
+def create_go_back_action(reasoning: str = "") -> Action:
+    """
+    Create a go back action (navigate to previous page).
+    """
+    return {
+        'action_type': ActionTypes.GO_BACK,
+        'reasoning': reasoning
+    }
+
+
 def create_none_action() -> Action:
     """
     Create a none action (no action to take)

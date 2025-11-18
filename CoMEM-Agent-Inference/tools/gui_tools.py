@@ -20,7 +20,7 @@ class ClickTool(BaseTool):
             'properties': {
                 'element_id': {
                     'type': 'string',
-                    'description': 'The id of the element to click on, you must provide it and it should be a valid number id, without any other text!'
+                    'description': 'Numeric ID from the SoM legend (preferred) or a descriptive label for the element. You must provide it and it should be a valid number id, without any other text!'
                 },
                 'coords': {
                     'type': 'string',
@@ -75,7 +75,7 @@ class TypeTool(BaseTool):
                 },
                 'element_id': {
                     'type': 'string',
-                    'description': 'The id of the element to type into, you must provide it and it should be a valid number id, without any other text!'
+                    'description': 'Numeric ID from the SoM legend (preferred) or a descriptive label for the input field. You must provide it and it should be a valid number id, without any other text!'
                 },
                 'coords': {
                     'type': 'string',
@@ -126,7 +126,7 @@ class SelectionTool(BaseTool):
             'properties': {
                 'element_id': {
                     'type': 'string',
-                    'description': 'The id of the element to select from, you must provide it and it should be a valid number id, without any other text!'
+                    'description': 'Numeric ID from the SoM legend (preferred) or a descriptive label for the dropdown menu. You must provide it and it should be a valid number id, without any other text!'
                 },
                 'description': {
                     'type': 'string',
@@ -325,6 +325,36 @@ class StopTool(BaseTool):
         except Exception as e:
             return f"Error in stop tool: {str(e)}" 
         
+@register_tool('go_back')
+class GoBackTool(BaseTool):
+    """Tool for navigating back in browser history"""
+    
+    def __init__(self, config: Dict[str, Any] = None):
+        super().__init__(config)
+        self.name = 'go_back'
+        self.description = 'Navigate back to the previous page using browser history'
+        self.parameters = {
+            'type': 'object',
+            'properties': {
+                'reasoning': {
+                    'type': 'string',
+                    'description': 'Reasoning for why going back is necessary'
+                }
+            },
+            'required': ['reasoning']
+        }
+        
+    def call(self, args: str, **kwargs) -> str:
+        """Acknowledge go back action - actual action creation happens in _process_response"""
+        try:
+            if isinstance(args, str):
+                import json
+                args = json.loads(args)
+            reasoning = args.get('reasoning', '')
+            return f"Go back function called with reasoning: {reasoning}"
+        except Exception as e:
+            return f"Error in go back tool: {str(e)}"
+
 @register_tool('goto_url')
 class PageGotoTool(BaseTool):
     """Tool for navigating to specific pages based on user intent"""
