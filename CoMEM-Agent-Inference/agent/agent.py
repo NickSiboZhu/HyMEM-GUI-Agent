@@ -651,16 +651,19 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
             if self.args.use_history:
                 self.logger.info("[Reflexion] use_history=True, generating action history reflection...")
                 action_history = meta_data['action_history']
-                history_summary = self._generate_action_history_summary(intent, action_history, trajectory)
-                if history_summary:
-                    meta_data['step_history_reflection'] = history_summary
-                    self.logger.info(f"[Reflexion] Generated reflection:\n{history_summary}")
-                    messages.append({
-                        'role': 'user',
-                        'content': f"**Reflection summary:** {history_summary}"
-                    })
-                else:
-                    self.logger.info("[Reflexion] No reflection generated (insufficient history)")
+                # history_summary = self._generate_action_history_summary(action_history, trajectory)
+                # if history_summary:
+                #     meta_data['step_history_reflection'] = history_summary
+                #     messages.append({
+                #         'role': 'user',
+                #         'content': history_summary
+                #     })
+                recent_actions = action_history[-5:]
+                recent_action_str = ", ".join([f"{i+1}. {action}" for i, action in enumerate(recent_actions)])
+                messages.append({
+                    'role': 'user',
+                    'content': f"The following are the recent actions taken by the agent: \n{recent_action_str}"
+                })
             action_number_left = getattr(self.args, 'max_steps', 15) - len(meta_data['action_history'])
             if action_number_left > 0:
                 messages.append({
@@ -909,7 +912,8 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                     answer = func_args.get('answer', 'Task completed')
                     self.logger.info(f"Agent answer: {answer}")
                     return create_stop_action(
-                        answer=func_args.get('answer', 'Task completed'),
+                        # answer=func_args.get('answer', 'Task completed'),
+                        answer=response,
                         reasoning=func_args.get('reasoning', '')
                     )
                 elif func_name == 'content_analyzer':
@@ -1283,7 +1287,8 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
                 return create_go_back_action()
             elif action_type == 'stop':
                 return create_stop_action(
-                    answer=action_data.get('answer', 'Task completed'),
+                    # answer=action_data.get('answer', 'Task completed'),
+                    answer=result,
                     reasoning=reasoning
                 )
             elif action_type == 'map_search':
