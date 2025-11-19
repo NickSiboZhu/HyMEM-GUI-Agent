@@ -260,7 +260,7 @@ class FunctionCallAgent:
             except Exception as e:
                 print(f"Failed to initialize tool {name}: {e}")
     
-    def _get_system_message(self, intent, trajectory) -> str:
+    def _get_system_message(self, intent, trajectory, reflection=None, status_note=None) -> str:
         """Get the system message for the agent using ReAct paradigm"""
         tools_section = ""
         lines = []
@@ -318,6 +318,15 @@ Available tools:
 {experience_memory}
 """
         system_prompt = system_prompt.format(experience_memory=self.experience_memory, tools_section=tools_section)
+        
+        # Inject reflection/status into system prompt if available
+        if reflection or status_note:
+             system_prompt += "\n\n*** SELF-REFLECTION & CORRECTION ***"
+             if reflection:
+                 system_prompt += f"\nThe following is an analysis of your recent performance. You must prioritize this feedback over your previous plan.\n\n{reflection}\n\nCONSTRAINT: If status is 'Stuck' or 'Regressing', you MUST change strategy. DO NOT REPEAT THE PREVIOUS ACTION."
+             if status_note:
+                 system_prompt += f"\n\nSystem check: {status_note}"
+             
         return system_prompt
 
     def _generate_k_candidate_actions(self, messages: List[Dict], k: int) -> str:
@@ -544,15 +553,27 @@ Actions to evaluate:
             return None
         recent_obs = [i['observation']['image'] for i in trajectory if 'observation' in i][-5:]
         recent_actions = action_history[-5:]
-        # Create prompt for action history analysis
+        # IMPROVED PROMPT: Focus on Quality and Progress
+        prompt = f"""You are a strict coach speaking DIRECTLY to a GUI agent.
         
-        prompt = f"""You are an expert GUI automation analyst. You will be given the task for the agent to accomplish, the recent screenshots of the pages and the corresponding actions taken by an agent. Analyze the following recent actions taken by an agent and provide a concise summary and reflection.
-Please provide:
-1. A brief summary of what the agent has been trying to accomplish
-2. Any repeated actions that suggest the current approach isn't working
-3. Whether the agent has finished the task, and if not, why.
-
-Format your response as a short paragraph within 3 sentences. Keep it concise but actionable. Focus on helping the agent avoid repeating failed patterns and choose better next actions."""
+        USER INTENT: {intent}
+        
+        Analyze YOUR recent actions (Screenshots + Actions).
+        
+        Evaluate YOUR WORK QUALITY:
+        1. **Effectiveness**: Did your actions actually change the state or move closer to the goal?
+        2. **Errors**: Are you hallucinating elements or getting stuck?
+        3. **Guidance**: If your work quality is low, what SPECIFIC distinct action should you take next?
+        
+        CRITICAL FORMATTING RULE:
+        - You MUST use "You" or "Your".
+        - NEVER use "The agent".
+        
+        Response Format:
+        "Status: [Progressing / Stuck / Regressing]
+        Critique: [Your evaluation, e.g., 'You have clicked...']
+        Correction: [Specific instruction, e.g., 'You must go back...']"
+        """
         messages = [{'role': 'system', 'content': prompt}]
         for obs, action in zip(recent_obs, recent_actions):
             messages.append(
@@ -570,10 +591,46 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
         """Prepare messages for the LLM with ReAct context"""
         messages = []
         
-        # Add system message    
+        # Generate reflection early to inject into system prompt
+        history_summary = None
+        if meta_data and 'action_history' in meta_data and self.args.use_history:
+            self.logger.info("[Reflexion] use_history=True, generating action history reflection...")
+            action_history = meta_data['action_history']
+            history_summary = self._generate_action_history_summary(intent, action_history, trajectory)
+            if history_summary:
+                meta_data['step_history_reflection'] = history_summary
+                self.logger.info(f"[Reflexion] Generated reflection:\n{history_summary}")
+            else:
+                self.logger.info("[Reflexion] No reflection generated (insufficient history)")
+
+        # Early stuck detection and flag for system prompt injection
+        is_stuck = False
+        status_note = None
+        early_feedback = None
+        try:
+            early_feedback = self._detect_repetition_and_no_progress(trajectory, meta_data)
+            if early_feedback:
+                status_note = early_feedback
+                is_stuck = True
+        except Exception:
+            pass
+
+        # Also consider the reflection content for stuck indications
+        try:
+            if (not is_stuck) and history_summary and any(k in history_summary.lower() for k in ['status: stuck', 'status: regressing', 'stuck', 'regressing']):
+                is_stuck = True
+        except Exception:
+            pass
+
+        # Add system message only with warnings when stuck
         messages.append({
             'role': 'system',
-            'content': self._get_system_message(intent, trajectory)
+            'content': self._get_system_message(
+                intent,
+                trajectory,
+                reflection=history_summary if is_stuck else None,
+                status_note=status_note if is_stuck else None
+            )
         })
         
         # Add current intent with ReAct prompt
@@ -646,24 +703,8 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
             self.last_page_goto_result = None
             self.last_page_goto_name = None
         
-        # Add action history
+        # Add action history (Reflection already generated and injected into system prompt, just check actions left)
         if meta_data and 'action_history' in meta_data:
-            if self.args.use_history:
-                self.logger.info("[Reflexion] use_history=True, generating action history reflection...")
-                action_history = meta_data['action_history']
-                # history_summary = self._generate_action_history_summary(action_history, trajectory)
-                # if history_summary:
-                #     meta_data['step_history_reflection'] = history_summary
-                #     messages.append({
-                #         'role': 'user',
-                #         'content': history_summary
-                #     })
-                recent_actions = action_history[-5:]
-                recent_action_str = ", ".join([f"{i+1}. {action}" for i, action in enumerate(recent_actions)])
-                messages.append({
-                    'role': 'user',
-                    'content': f"The following are the recent actions taken by the agent: \n{recent_action_str}"
-                })
             action_number_left = getattr(self.args, 'max_steps', 15) - len(meta_data['action_history'])
             if action_number_left > 0:
                 messages.append({
@@ -671,15 +712,16 @@ Format your response as a short paragraph within 3 sentences. Keep it concise bu
                     'content': f"ACTION NUMBER LEFT: You have **{action_number_left} actions left**, You MUST finish the task within the remaining actions! If the left action number is 1, YOU MUST yield the STOP action and provide the answer!"
                 })
             # Inject stuck/repetition feedback when no progress or repeated actions are detected
-            feedback = self._detect_repetition_and_no_progress(trajectory, meta_data)
-            if feedback:
+            feedback = early_feedback
+            if feedback and not is_stuck:
                 self.logger.warning(f"[StuckDetection] Detected issue: {feedback}")
                 messages.append({
                     'role': 'user',
                     'content': f"Feedback: {feedback}"
                 })
             else:
-                self.logger.info("[StuckDetection] No stuck/repetition detected")
+                if not feedback:
+                    self.logger.info("[StuckDetection] No stuck/repetition detected")
                 
             # Inject a compact visual history: last few (screenshot, action) pairs before current
             try:
