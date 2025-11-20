@@ -59,7 +59,7 @@ class RenderHelper(object):
     """Helper class to render text and image observations and meta data in the trajectory"""
 
     def __init__(
-        self, config_file: str, result_dir: str, attempt_idx: int = 1
+        self, config_file: str, result_dir: str
     ) -> None:
         with open(config_file, "r") as f:
             _config = json.load(f)
@@ -70,14 +70,12 @@ class RenderHelper(object):
         _config_str = f"<pre>{_config_str}</pre>\n"
         task_id = _config["task_id"]
 
-        self.render_path = Path(result_dir) / f"render_{task_id}_attempt{attempt_idx}.html"
-        self.render_path.parent.mkdir(parents=True, exist_ok=True)
-
-        attempt_header = f"<h2>Attempt {attempt_idx}</h2>\n"
-        initial_body = attempt_header + _config_str
-
-        self.render_file = open(self.render_path, "w+", encoding="utf-8")
-        self.render_file.write(HTML_TEMPLATE.format(body=initial_body))
+        self.render_file = open(
+            Path(result_dir) / f"render_{task_id}.html", "a+"
+        )
+        self.render_file.truncate(0)
+        # write init template
+        self.render_file.write(HTML_TEMPLATE.format(body=f"{_config_str}"))
         self.render_file.read()
         self.render_file.flush()
 
@@ -140,14 +138,5 @@ class RenderHelper(object):
         self.render_file.write(html)
         self.render_file.flush()
 
-    def close(self, score: float) -> None:
-        self.render_file.seek(0)
-        html = self.render_file.read()
-        html_body = re.findall(r"<body>(.*?)</body>", html, re.DOTALL)[0]
-        html_body += f"<div class='final_score'><pre>{score}</pre></div>"
-        html = HTML_TEMPLATE.format(body=html_body)
-        self.render_file.seek(0)
-        self.render_file.truncate()
-        self.render_file.write(html)
-        self.render_file.flush()
+    def close(self) -> None:
         self.render_file.close()

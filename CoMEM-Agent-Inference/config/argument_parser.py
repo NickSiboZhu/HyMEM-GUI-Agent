@@ -99,8 +99,6 @@ def config() -> argparse.Namespace:
     parser.add_argument("--concept_memory_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/memory.json')
     # Implicit World Model configuration
     parser.add_argument("--use_implicit_world_model", type=bool, default=False)
-    # Error detection configuration
-    parser.add_argument("--use_error_detection", type=bool, default=False)
     parser.add_argument("--faiss_index_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/memory_index/multimodal_3284')
     parser.add_argument("--similar_num", type=int, default=10)
     parser.add_argument("--bank_size", type=int, default=None)

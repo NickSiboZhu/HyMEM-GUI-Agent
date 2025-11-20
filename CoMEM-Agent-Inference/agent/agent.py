@@ -954,8 +954,7 @@ Actions to evaluate:
                     answer = func_args.get('answer', 'Task completed')
                     self.logger.info(f"Agent answer: {answer}")
                     return create_stop_action(
-                        # answer=func_args.get('answer', 'Task completed'),
-                        answer=response,
+                        answer=func_args.get('answer', 'Task completed'),
                         reasoning=func_args.get('reasoning', '')
                     )
                 elif func_name == 'content_analyzer':
@@ -1329,8 +1328,7 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
                 return create_go_back_action()
             elif action_type == 'stop':
                 return create_stop_action(
-                    # answer=action_data.get('answer', 'Task completed'),
-                    answer=result,
+                    answer=action_data.get('answer', 'Task completed'),
                     reasoning=reasoning
                 )
             elif action_type == 'map_search':
