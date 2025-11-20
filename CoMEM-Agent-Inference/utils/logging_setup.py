@@ -6,10 +6,16 @@ import argparse
 
 def setup_logging(args: argparse.Namespace):
     """Setup logging configuration and return logging components"""
-    LOG_FOLDER = f"log_files/{args.evaluation_type}/{args.domain}"
-    Path(LOG_FOLDER).mkdir(parents=True, exist_ok=True)
+    if hasattr(args, 'result_dir') and args.result_dir:
+        log_root = Path(args.result_dir)
+    else:
+        log_root = Path(".")
+
+    LOG_FOLDER = log_root / "log_files" / args.evaluation_type / args.domain
+    LOG_FOLDER.mkdir(parents=True, exist_ok=True)
+    
     datetime = args.datetime
-    LOG_FILE_NAME = f"{LOG_FOLDER}/log_{args.model}_{datetime}.log"
+    LOG_FILE_NAME = str(LOG_FOLDER / f"log_{args.model}_{datetime}.log")
     
     logger = logging.getLogger("logger")
     logger.setLevel(logging.INFO)

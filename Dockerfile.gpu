@@ -1,0 +1,48 @@
+FROM nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# System packages: Python + basic build and Playwright/browser deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 python3-pip python3-venv python3-dev \
+    build-essential ninja-build \
+    git curl ca-certificates \
+    libglib2.0-0 libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+    libcups2 libdrm2 libxcb1 libxkbcommon0 libxcomposite1 \
+    libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+    libpango-1.0-0 libasound2 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Ensure `python` points to Python 3
+RUN ln -s /usr/bin/python3 /usr/bin/python
+
+# Install Python dependencies
+COPY requirements.txt .
+
+# Install PyTorch stack first (from official PyTorch wheels),
+# then all requirements except flash_attn
+RUN python -m pip install --upgrade pip && \
+    python -m pip install torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 \
+        --index-url https://download.pytorch.org/whl/cu118 && \
+    grep -v '^flash_attn' requirements.txt > requirements_no_flash.txt && \
+    python -m pip install -r requirements_no_flash.txt
+
+# Build flash_attn from source against installed torch (slow but reliable)
+ENV USE_NINJA=1
+RUN python -m pip install --no-build-isolation flash_attn==2.3.3
+
+# Copy project code
+COPY . .
+
+# Create non-root user and install Playwright browsers in user cache
+RUN useradd -m appuser
+USER appuser
+RUN playwright install
+
+CMD ["bash"]
+
+

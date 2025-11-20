@@ -6,6 +6,7 @@ gymnasium
 Matplotlib
 dashscope
 bs4
+crawl4ai
 peft
 wandb
 torch==2.7.1
