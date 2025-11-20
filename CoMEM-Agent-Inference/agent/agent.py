@@ -323,8 +323,10 @@ Available tools:
         if reflection or status_note:
              system_prompt += "\n\n*** SELF-REFLECTION & CORRECTION ***"
              if reflection:
-                 system_prompt += f"\nThe following is an analysis of your recent performance. You must prioritize this feedback over your previous plan.\n\n{reflection}\n\nCONSTRAINT: If status is 'Stuck' or 'Regressing', you MUST change strategy. DO NOT REPEAT THE PREVIOUS ACTION."
+                 system_prompt += f"\nThe following is an analysis of your recent performance. You must prioritize this feedback over your previous plan.\n\n{reflection}"
+             # Only add hard constraint and system check when stuck is indicated (status_note present)
              if status_note:
+                 system_prompt += "\n\nCONSTRAINT: If status is 'Stuck' or 'Regressing', you MUST change strategy. DO NOT REPEAT THE PREVIOUS ACTION."
                  system_prompt += f"\n\nSystem check: {status_note}"
              
         return system_prompt
@@ -622,13 +624,13 @@ Actions to evaluate:
         except Exception:
             pass
 
-        # Add system message only with warnings when stuck
+        # Add system message; always include reflection if available, but only include stuck status/constraint when stuck
         messages.append({
             'role': 'system',
             'content': self._get_system_message(
                 intent,
                 trajectory,
-                reflection=history_summary if is_stuck else None,
+                reflection=history_summary,
                 status_note=status_note if is_stuck else None
             )
         })
