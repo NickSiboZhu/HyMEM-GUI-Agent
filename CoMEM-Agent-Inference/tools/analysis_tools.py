@@ -25,13 +25,7 @@ class PageParserTool:
         self.description = 'Get content of the current web page'
         self.parameters = {
             'type': 'object',
-            'properties': {
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this parsing is necessary'
-                }
-            },
-            'required': ['reasoning']
+            'properties': {}
         }
     
     def call(self, page, **kwargs) -> str:
@@ -77,13 +71,9 @@ class ImageCheckerTool:
                 'query': {
                     'type': 'string',
                     'description': 'Query or context for image analysis (e.g., "What products are shown?")'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why image analysis is necessary'
                 }
             },
-            'required': ['query', 'reasoning']
+            'required': ['query']
         }
         
         # Initialize CLIP model for image ranking
@@ -455,13 +445,9 @@ class MapSearchTool:
                 'query': {
                     'type': 'string',
                     'description': 'Search query for map information (e.g., "Nanning China location")'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this map search is necessary'
                 }
             },
-            'required': ['query', 'reasoning']
+            'required': ['query']
         }
     
     def call(self, args: str) -> str:
@@ -493,13 +479,9 @@ class ContentAnalyzerTool:
                 'query': {
                     'type': 'string',
                     'description': 'Query or context you want to find on the page (e.g., "What products are shown?")'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this content analysis is necessary'
                 }
             },
-            'required': ['query', 'reasoning']
+            'required': ['query']
         }
         
         # Initialize CLIP model for image analysis
@@ -1032,13 +1014,7 @@ class GotoHomepageTool:
         self.description = 'Navigate to the homepage with all available websites'
         self.parameters = {
             'type': 'object',
-            'properties': {
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this navigation is necessary'
-                }
-            },
-            'required': ['reasoning']
+            'properties': {}
         }
         
         # Define the mapping of page names to URLs (restricted set)

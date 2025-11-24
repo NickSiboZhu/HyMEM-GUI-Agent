@@ -414,7 +414,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
                 return screenshot_som, content_str
             except:
                 try:
-                    page.wait_for_event("load")
+                    page.wait_for_event("load", timeout=1000)
                     screenshot_bytes = page.screenshot()
                     screenshot_img = Image.open(BytesIO(screenshot_bytes))
                 except:

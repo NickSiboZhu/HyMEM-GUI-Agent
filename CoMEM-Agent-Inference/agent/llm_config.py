@@ -3,6 +3,7 @@ import argparse
 from typing import Dict, List
 import base64
 from openai import OpenAI
+import os
 from transformers import AutoProcessor
 import torch
 import sys
@@ -249,7 +250,9 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         'qwen2.5-vl': 'Qwen/Qwen2.5-VL-7B-Instruct',
         # 'qwen2.5-vl': 'qwen/qwen-2.5-vl-7b-instruct',
         'qwen2-vl': 'Qwen/Qwen2-VL-7B-Instruct',
-        'qwen3-vl':  'qwen/qwen3-vl-8b-instruct',
+        'qwen3-vl':  'Qwen/Qwen3-VL-8B-Instruct',
+        # OpenRouter variant (served name differs from HF repo id)
+        'qwen3-vl-or': 'qwen/qwen3-vl-8b-instruct',
         'ui-tars': 'ByteDance-Seed/UI-TARS-1.5-7B',
         # 'ui-tars': 'bytedance/ui-tars-1.5-7b',
         'ui-ins-7b': 'Tongyi-MiA/UI-Ins-7B',
@@ -273,19 +276,37 @@ def create_direct_vllm_model(args: argparse.Namespace, model_name: str = None) -
         'cogagent': 'http://localhost:8002/v1',
         'fuyu': 'http://localhost:8002/v1',
         'qwen2.5-vl-32b': 'http://localhost:8004/v1',
+        # If you host Qwen3-VL locally with vLLM, use a dedicated port (e.g., 8007)
+        'qwen3-vl': 'http://localhost:8007/v1',
+        # OpenRouter endpoint for Qwen3-VL
+        'qwen3-vl-or': 'https://openrouter.ai/api/v1',
         'gemini': 'https://openrouter.ai/api/v1',
         'claude': 'https://openrouter.ai/api/v1',
         'gpt-4o': 'https://openrouter.ai/api/v1',
     }
 
     model_name_ = model_name_map.get(model_name, model_name)
-    server_url = model_server_map[model_name]
-    api_key = api_key = getattr(args, 'open_router_api_key', 'EMPTY')
+    server_url = model_server_map.get(model_name, 'http://localhost:8000/v1')
+    # Prefer explicit arg, then environment variable, finally EMPTY
+    api_key = getattr(args, 'open_router_api_key', None) or os.getenv('OPENROUTER_API_KEY', 'EMPTY')
+    # Allow runtime overrides for quick experiments
+    # - args.model_server_url (e.g., http://localhost:8007/v1)
+    # - args.model_name_override (e.g., Qwen/Qwen3-VL-8B-Instruct)
+    # - args.api_key_override (e.g., a different OpenRouter key)
+    server_url = getattr(args, 'model_server_url', server_url)
+    model_name_override = getattr(args, 'model_name_override', None)
+    if model_name_override:
+        model_name_ = model_name_override
+    api_key = getattr(args, 'api_key_override', api_key)
     # server_url = 'https://openrouter.ai/api/v1'
     # api_key = ''
     print('model_name', model_name_)
     print('server_url', server_url)
-    print('api_key', api_key)
+    # Do not print full API keys; mask if present
+    if api_key and api_key != 'EMPTY':
+        print('api_key', f"{api_key[:6]}...{api_key[-4:]}")
+    else:
+        print('api_key', api_key)
     
     return DirectVLLMModel(
         model_name=model_name_,

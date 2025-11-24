@@ -379,7 +379,7 @@ if [ -f "$MEMORY_FILE" ]; then
     echo "       --model qwen2.5-vl"
     echo ""
     echo "  3. Compare with baseline WITHOUT concept memory:"
-    echo "     ./run_baseline.sh --eval_type mmina --domain shopping --model qwen2.5-vl"
+    echo "     bash scripts/runners/run_agent.sh --eval_type mmina --domain shopping --model qwen2.5-vl"
     echo ""
 else
     echo "✗ Concept memory file NOT found: $MEMORY_FILE"

@@ -27,7 +27,7 @@ python test_stage1_visual.py
 
 # Build bank with visual Stage 1
 python build_reasoning_bank.py \
-  --input_glob "../../downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
+  --input_glob "../../data/downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
   --multimodal \
   --visual_stage1 \
   --domain Amazon

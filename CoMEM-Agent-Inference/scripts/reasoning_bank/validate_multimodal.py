@@ -134,7 +134,7 @@ def main():
     print("="*60)
     
     # Test trajectory file
-    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
+    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
     
     if not os.path.exists(test_file):
         print(f"✗ Test file not found: {test_file}")

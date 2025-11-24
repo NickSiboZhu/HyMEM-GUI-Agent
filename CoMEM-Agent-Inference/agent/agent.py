@@ -725,43 +725,7 @@ Actions to evaluate:
                 if not feedback:
                     self.logger.info("[StuckDetection] No stuck/repetition detected")
                 
-            # Inject a compact visual history: last few (screenshot, action) pairs before current
-            try:
-                history_window = 3
-                # Collect all observation images in order
-                all_images = [i['observation']['image'] for i in trajectory if isinstance(i, dict) and 'observation' in i]
-                # Exclude the most recent image which will be added as current state below
-                past_images = all_images[:-1] if len(all_images) > 1 else []
-                past_actions = meta_data.get('action_history', [])
-                if past_images and past_actions:
-                    # Align: action[i] was taken from state[i] and led to state[i+1]
-                    # We want to show: pre-action image (state[i]) and the action[i], and later the current image (state[t])
-                    actions_count = len(past_actions)
-                    # We can include the last action (actions_count-1) because we show its pre-action image (state[actions_count-1]),
-                    # and the resulting current image (state[actions_count]) will be shown separately below.
-                    max_action_idx = actions_count - 1
-                    if max_action_idx >= 0:
-                        min_action_idx = max(0, max_action_idx - (history_window - 1))
-                        indices = list(range(min_action_idx, max_action_idx + 1))
-                        pair_count = len(indices)
-                        # Safety: ensure we have enough images (need image at j for pre-action image)
-                        if pair_count > 0 and len(all_images) >= (indices[-1] + 1):
-                            content_items = [{"type": "text", "text": f"Here are the previous {pair_count} steps (last 1 step is the most recent):"}]
-                            # Iterate from oldest to newest within the window
-                            for idx, j in enumerate(indices):
-                                pre_img = all_images[j]  # Image before taking action j
-                                action_text = past_actions[j]
-                                last_n = pair_count - idx  # Count down: 3, 2, 1
-                                # Image first (result of the action), then the action text
-                                content_items.append({
-                                    "type": "image_url",
-                                    "image_url": {"url": f"data:image/png;base64,{pre_img}"}
-                                })
-                                content_items.append({"type": "text", "text": f"Last {last_n} step - action: {action_text}"})
-                            messages.append({'role': 'user', 'content': content_items})
-                            self.logger.info(f"[History] Injected {pair_count} (image, action) pairs into prompt")
-            except Exception as e:
-                self.logger.warning(f"[History] Failed to inject visual history: {e}")
+            # Note: visual history (image, action) pairs are intentionally not injected to reduce context.
                 
         # Add experience action suggestions
         if self.args.experience_action_suggestions:

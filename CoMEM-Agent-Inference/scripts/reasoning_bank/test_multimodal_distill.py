@@ -15,7 +15,7 @@ import json
 
 def test_parse_trajectory():
     """Test trajectory parsing."""
-    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
+    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
     
     if not os.path.exists(test_file):
         print(f"Test file not found: {test_file}")
@@ -39,7 +39,7 @@ def test_parse_trajectory():
 
 def test_multimodal_distillation():
     """Test multimodal distillation on one trajectory."""
-    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
+    test_file = "/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl"
     
     if not os.path.exists(test_file):
         print(f"Test file not found: {test_file}")

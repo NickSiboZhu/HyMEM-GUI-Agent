@@ -1,12 +1,12 @@
-# Example Scripts
+# Runner Scripts
 
-This directory contains example scripts for running baseline evaluations.
+This directory contains example scripts and the main runner for launching evaluations.
 
 ## Quick Start
 
-Make scripts executable:
+From the repository root, make the scripts executable:
 ```bash
-chmod +x *.sh
+chmod +x scripts/runners/*.sh
 ```
 
 ## Available Examples
@@ -15,27 +15,27 @@ chmod +x *.sh
 
 **Shopping Domain:**
 ```bash
-./run_mmina_shopping.sh
+bash scripts/runners/run_mmina_shopping.sh
 ```
 Evaluates the agent on 200 shopping tasks using Qwen2.5-VL.
 
 **Wikipedia Domain:**
 ```bash
-./run_mmina_wikipedia.sh
+bash scripts/runners/run_mmina_wikipedia.sh
 ```
 Evaluates on 308 Wikipedia-based QA tasks using Qwen2.5-VL.
 
 ### Mind2Web Evaluation
 
 ```bash
-./run_mind2web.sh
+bash scripts/runners/run_mind2web.sh
 ```
 Runs Mind2Web benchmark with UI-TARS model on `test_domain_Info`.
 
 ### WebVoyager Evaluation
 
 ```bash
-./run_webvoyager.sh
+bash scripts/runners/run_webvoyager.sh
 ```
 Evaluates on WebVoyager test set with GPT-4o.
 
@@ -43,30 +43,30 @@ Evaluates on WebVoyager test set with GPT-4o.
 
 **Text-based Memory (Baseline):**
 ```bash
-./run_with_text_memory.sh
+bash scripts/runners/run_with_text_memory.sh
 ```
 Runs evaluation with traditional text-based experience memory retrieval.
 
 **Continuous Memory (CoMEM):**
 ```bash
-./run_with_continuous_memory.sh
+bash scripts/runners/run_with_continuous_memory.sh
 ```
 Runs evaluation with our continuous memory approach.
 
 ## Customization
 
-You can modify any example script or use the main script directly:
+You can modify any example script or call the main runner directly:
 
 ```bash
-../run_baseline.sh \
+bash scripts/runners/run_agent.sh \
     --eval_type mmina \
     --domain wikipedia \
     --model gemini \
     --max_steps 15 \
-    --use_memory text
+    --use_memory
 ```
 
-See `../run_baseline.sh --help` for all available options.
+See `bash scripts/runners/run_agent.sh --help` for all available options.
 
 ## Supported Configurations
 

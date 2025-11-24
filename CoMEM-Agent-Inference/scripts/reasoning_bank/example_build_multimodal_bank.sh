@@ -8,7 +8,7 @@ cd "$PROJECT_ROOT"
 # Example 1: Build from success trajectories only
 echo "Building multimodal reasoning bank from success trajectories..."
 python scripts/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/*.jsonl" \
   --dataset webvoyager \
   --domain Amazon \
   --multimodal \
@@ -25,7 +25,7 @@ echo "  - media/reasoning_bank/{task_id}/step_*.jpg"
 # echo ""
 # echo "Building from success and failure trajectories..."
 # python scripts/build_reasoning_bank.py \
-#   --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/**/*.jsonl" \
+#   --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/**/*.jsonl" \
 #   --dataset webvoyager \
 #   --domain Amazon \
 #   --multimodal \

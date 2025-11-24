@@ -141,7 +141,7 @@ def main():
         # Show usage example
         print()
         print("You can now use this index in your evaluation:")
-        print(f"  bash run_agent.sh \\")
+        print(f"  bash scripts/runners/run_agent.sh \\")
         print(f"    --eval_type webvoyager \\")
         print(f"    --domain Amazon \\")
         print(f"    --model qwen2.5-vl \\")

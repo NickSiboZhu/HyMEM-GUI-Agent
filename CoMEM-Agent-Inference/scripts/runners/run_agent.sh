@@ -38,10 +38,11 @@ REASONING_TOP_K=""
 REASONING_DOMAIN_FILTER=""
 REASONING_INDEX_BASE=""
 REASONING_BANK_MULTIMODAL=false
+OPEN_ROUTER_API_KEY=""
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$SCRIPT_DIR"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
 # Parse command line arguments
@@ -121,6 +122,10 @@ while [[ $# -gt 0 ]]; do
             REASONING_BANK_MULTIMODAL=true
             shift
             ;;
+        --open_router_api_key)
+            OPEN_ROUTER_API_KEY="$2"
+            shift 2
+            ;;
         --max_steps)
             MAX_STEPS="$2"
             shift 2
@@ -152,6 +157,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --reasoning_domain_filter BOOL Filter by current domain (default: True)"
             echo "  --reasoning_index_base PATH    Reasoning bank FAISS index base path"
             echo "  --reasoning_bank_multimodal    Use multimodal reasoning bank (text + images)"
+            echo "  --open_router_api_key KEY      Override OpenRouter API key for this run"
             echo "  --help, -h                     Show this help message"
             echo ""
             echo "Supported Evaluation Types & Domains:"
@@ -162,8 +168,8 @@ while [[ $# -gt 0 ]]; do
             echo "               BBC_News, Wolfram_Alpha"
             echo ""
             echo "Supported Models:"
-            echo "  qwen2.5-vl, qwen2-vl, qwen2.5-vl-32b, ui-tars, ui-ins-7b, ui-ins-32b,"
-            echo "  cogagent, websight, gemini, claude, gpt-4o"
+            echo "  qwen3-vl, qwen3-vl-or, qwen2.5-vl, qwen2-vl, qwen2.5-vl-32b, ui-tars,"
+            echo "  ui-ins-7b, ui-ins-32b, cogagent, websight, gemini, claude, gpt-4o"
             exit 0
             ;;
         *)
@@ -187,7 +193,7 @@ esac
 
 # Validate model
 case $MODEL in
-    qwen2.5-vl|qwen2-vl|qwen2.5-vl-32b|ui-tars|ui-ins-7b|ui-ins-32b|cogagent|gemini|claude|gpt-4o|websight)
+    qwen3-vl|qwen3-vl-or|qwen2.5-vl|qwen2-vl|qwen2.5-vl-32b|ui-tars|ui-ins-7b|ui-ins-32b|cogagent|gemini|claude|gpt-4o|websight)
         ;;
     *)
         echo "Warning: Model '$MODEL' not in predefined list. Make sure it's configured in llm_config.py"
@@ -202,7 +208,7 @@ FULL_RESULT_DIR="${RESULT_DIR}/${EVAL_TYPE}/${DOMAIN}/${MODEL}/${DATETIME}"
 mkdir -p "$FULL_RESULT_DIR"
 
 # Build command
-CMD="python run.py \
+CMD="python \"$PROJECT_ROOT/run.py\" \
     --evaluation_type \"$EVAL_TYPE\" \
     --domain \"$DOMAIN\" \
     --model \"$MODEL\" \
@@ -260,6 +266,10 @@ if [ "$REASONING_BANK_MULTIMODAL" = true ]; then
     if [ -z "$REASONING_INDEX_BASE" ]; then
         CMD="$CMD --reasoning_index_base \"memory_index/reasoning_bank_mm\""
     fi
+fi
+
+if [ -n "$OPEN_ROUTER_API_KEY" ]; then
+    CMD="$CMD --open_router_api_key \"$OPEN_ROUTER_API_KEY\""
 fi
 
 # Print configuration

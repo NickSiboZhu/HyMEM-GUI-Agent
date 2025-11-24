@@ -14,7 +14,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 
 ```bash
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
   --dataset webvoyager \
   --domain Amazon \
   --bank_jsonl memory/reasoning_bank.jsonl \
@@ -118,7 +118,7 @@ cd /home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference
 
 # Build with visual Stage 1
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/*.jsonl" \
   --dataset webvoyager \
   --domain Amazon \
   --multimodal \
@@ -130,7 +130,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 ```bash
 # Build with visual Stage 1 (includes both success and failure)
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/**/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/**/*.jsonl" \
   --dataset webvoyager \
   --domain Amazon \
   --multimodal \
@@ -143,7 +143,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 # Build separate banks per domain
 for domain in Amazon Apple GitHub; do
   python scripts/reasoning_bank/build_reasoning_bank.py \
-    --input_glob "downloaded_datasets/webvoyager_memory/${domain}/*/test/**/*.jsonl" \
+    --input_glob "data/downloaded_datasets/webvoyager_memory/${domain}/*/test/**/*.jsonl" \
     --dataset webvoyager \
     --domain ${domain} \
     --multimodal \
@@ -163,7 +163,7 @@ python scripts/reasoning_bank/test_stage1_visual.py
 
 # 3. Build from small subset (5 trajectories)
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_{2,18,51,62,113}.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_{2,18,51,62,113}.jsonl" \
   --dataset webvoyager \
   --domain Amazon \
   --multimodal \
@@ -280,7 +280,7 @@ python scripts/reasoning_bank/validate_multimodal.py
 # Process in chunks
 for i in {0..4}; do
   python scripts/reasoning_bank/build_reasoning_bank.py \
-    --input_glob "downloaded_datasets/webvoyager_memory/Amazon/*/test/success/Amazon_Amazon_${i}*.jsonl" \
+    --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/*/test/success/Amazon_Amazon_${i}*.jsonl" \
     --multimodal --visual_stage1 \
     --domain Amazon
 done
@@ -294,7 +294,7 @@ done
 ```bash
 # Use visual Stage 1 for best quality
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
   --multimodal \
   --visual_stage1 \
   --max_items_per_traj 2 \
@@ -305,7 +305,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 ```bash
 # Use text-only Stage 1 for speed
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/*/test/**/*.jsonl" \
   --multimodal \
   --max_items_per_traj 2 \
   --domain Amazon
@@ -315,7 +315,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 ```bash
 # Test on one file
 python scripts/reasoning_bank/build_reasoning_bank.py \
-  --input_glob "downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl" \
+  --input_glob "data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl" \
   --multimodal \
   --visual_stage1 \
   --domain Amazon
@@ -340,7 +340,7 @@ python scripts/reasoning_bank/build_reasoning_bank.py \
 ## File Paths
 
 **Input:**
-- Trajectories: `downloaded_datasets/webvoyager_memory/{domain}/{model}/test/{success,positive,negative,failed}/*.jsonl`
+- Trajectories: `data/downloaded_datasets/webvoyager_memory/{domain}/{model}/test/{success,positive,negative,failed}/*.jsonl`
 
 **Output:**
 - Bank: `memory/reasoning_bank_mm.jsonl`

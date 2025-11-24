@@ -194,7 +194,7 @@ if __name__ == "__main__":
     
     parser = argparse.ArgumentParser(description="Test Stage 1 with visual mode")
     parser.add_argument("--trajectory", type=str, 
-                       default="/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl",
+                       default="/home/sibo/GUI-Agent-Learn-From-Error/CoMEM-Agent-Inference/data/downloaded_datasets/webvoyager_memory/Amazon/qwen2.5-vl-32b/test/success/Amazon_Amazon_2.jsonl",
                        help="Path to trajectory JSON file")
     parser.add_argument("--success", action="store_true", default=True,
                        help="Is this a success trajectory?")

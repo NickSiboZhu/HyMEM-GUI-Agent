@@ -26,7 +26,7 @@ ARC_MEMO_DIR="$SCRIPT_DIR"
 SKIP_DOWNLOAD=false
 DATASET_PATH=""
 HF_DATASET_NAME="WenyiWU0111/CoMEM-agent-memory-trajectories"
-DOWNLOAD_DIR="$PROJECT_ROOT/downloaded_datasets/CoMEM-agent-memory-trajectories"
+DOWNLOAD_DIR="$PROJECT_ROOT/data/downloaded_datasets/CoMEM-agent-memory-trajectories"
 SKIP_UNZIP=false
 DOMAIN_FILTER=""
 MEMORY_PART=""
@@ -64,7 +64,7 @@ while [[ $# -gt 0 ]]; do
             echo "Options:"
             echo "  --skip_download           Skip downloading dataset (use existing)"
             echo "  --dataset_path PATH       Use existing dataset at this path"
-            echo "  --download_dir DIR        Directory to download dataset (default: ./downloaded_datasets/)"
+            echo "  --download_dir DIR        Directory to download dataset (default: ./data/downloaded_datasets/)"
             echo "  --skip_unzip              Skip unzipping (if already unzipped)"
             echo "  --domain DOMAIN           Only process specific domain (e.g., shopping, academic)"
             echo "  --part PART               Only process specific memory part (e.g., part2, part1)"

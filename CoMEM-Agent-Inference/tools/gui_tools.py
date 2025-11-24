@@ -29,13 +29,9 @@ class ClickTool(BaseTool):
                 'description': {
                     'type': 'string',
                     'description': 'The number label of the item you want to interact with, and the description of the element to click on'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
                 }
             },
-            'required': ['description', 'reasoning']
+            'required': ['description']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -84,13 +80,9 @@ class TypeTool(BaseTool):
                 'field_description': {
                     'type': 'string',
                     'description': 'The number label of the item you want to interact with, and the description of the input field to type into.'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
                 }
             },
-            'required': ['text', 'field_description', 'reasoning']
+            'required': ['text', 'field_description']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -135,13 +127,9 @@ class SelectionTool(BaseTool):
                 'text': {
                     'type': 'string',
                     'description': 'The option to select from the dropdown menu'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
                 }
             },
-            'required': ['description', 'text', 'reasoning']
+            'required': ['description', 'text']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -180,13 +168,9 @@ class ScrollTool(BaseTool):
                     'type': 'string',
                     'enum': ['up', 'down', 'left', 'right'],
                     'description': 'Direction to scroll'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
                 }
             },
-            'required': ['direction', 'reasoning']
+            'required': ['direction']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -217,13 +201,7 @@ class WaitTool(BaseTool):
         self.description = 'Wait for a specified amount of time (default 2 seconds)'
         self.parameters = {
             'type': 'object',
-            'properties': {
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
-                }
-            },
-            'required': ['reasoning']
+            'properties': {}
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -258,13 +236,9 @@ class PressKeyTool(BaseTool):
                     'type': 'string',
                     'enum': ['enter', 'delete', 'space'],
                     'description': 'The key to press'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this action is necessary'
                 }
             },
-            'required': ['key', 'reasoning']
+            'required': ['key']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -299,13 +273,9 @@ class StopTool(BaseTool):
                 'answer': {
                     'type': 'string',
                     'description': 'Final answer to the task'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why the task is complete'
                 }
             },
-            'required': ['answer', 'reasoning']
+            'required': ['answer']
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -335,13 +305,7 @@ class GoBackTool(BaseTool):
         self.description = 'Navigate back to the previous page using browser history'
         self.parameters = {
             'type': 'object',
-            'properties': {
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why going back is necessary'
-                }
-            },
-            'required': ['reasoning']
+            'properties': {}
         }
         
     def call(self, args: str, **kwargs) -> str:
@@ -369,13 +333,9 @@ class PageGotoTool(BaseTool):
                 'page_name': {
                     'type': 'string',
                     'description': 'The page name to navigate to, must be one of: tickets booking, car rental, flight booking, hotel booking, shopping, event search, shopping, map, youtube, food, travel guide, exchange dollars'
-                },
-                'reasoning': {
-                    'type': 'string',
-                    'description': 'Reasoning for why this navigation is necessary'
                 }
             },
-            'required': ['page_name', 'reasoning']
+            'required': ['page_name']
         }
         
         # Define the mapping of page names to URLs (restricted set)
