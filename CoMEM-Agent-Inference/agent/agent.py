@@ -8,6 +8,7 @@ import base64
 from PIL import Image
 from io import BytesIO
 import sys
+import numpy as np
 # import pathlib
 # path = pathlib.Path(__file__).parent.parent.parent.parent
 # sys.path.append(str(path/'WebDreamer'))
@@ -37,6 +38,7 @@ from tools.web_search_tools import WebSearchTool
 from arc_memo.concept_mem.concept import ConceptMemory
 from arc_memo.concept_mem.select_simple import ConceptSelector, render_concepts_as_suggestions
 from memory.reasoning_bank import ReasoningBank
+from hybrid_memory.retriever import HybridRetriever
 
 
 def resize_image_base64(base64_string: str) -> str:
@@ -167,6 +169,14 @@ class FunctionCallAgent:
         self.last_page_goto_result = None
         self.last_web_search_result = None
         self.last_web_search_screenshots = None
+        self.last_hybrid_exemplars = None
+        # Initialize hybrid memory retriever (optional)
+        self.hybrid_retriever = None
+        try:
+            if getattr(self.args, 'use_hybrid_memory', False):
+                self.hybrid_retriever = HybridRetriever(getattr(self.args, 'hybrid_index_dir', 'hybrid_index'))
+        except Exception as e:
+            self.logger.warning(f"[HybridMemory] initialization failed: {e}")
 
     
     def _define_functions(self) -> List[str]:
@@ -451,8 +461,48 @@ Actions to evaluate:
                                         experience_texts=self.experience_texts, experience_images=self.experience_images,
                                         file_id_list=self.file_id_list)
         else:
-            # Call the LLM with function calling
-            responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
+            # Optional: feed hybrid exemplars as experience when no memory is present
+            if getattr(self.args, 'use_continuous_memory', False) and self.memory is None and self.last_hybrid_exemplars:
+                try:
+                    # Build minimal experience inputs from latent packs (summary + keyframes)
+                    exp_texts = []
+                    exp_images = []
+                    for ex in self.last_hybrid_exemplars:
+                        lp_path = ex.get("latent_pack_path")
+                        if not lp_path or not os.path.exists(lp_path):
+                            continue
+                        npz = np.load(lp_path)
+                        meta_json = bytes(npz["meta_json"].astype(np.uint8).tolist()).decode("utf-8")
+                        import json as _json
+                        meta = _json.loads(meta_json)
+                        summary_text = meta.get("summary_text", "")
+                        kfps = meta.get("keyframe_paths", []) or []
+                        imgs_b64 = []
+                        for p in kfps[:2]:
+                            try:
+                                with open(p, "rb") as f:
+                                    b64 = base64.b64encode(f.read()).decode("utf-8")
+                                    imgs_b64.append(f"data:image/png;base64,{b64}")
+                            except Exception:
+                                pass
+                        if summary_text:
+                            exp_texts.append([summary_text])
+                        if imgs_b64:
+                            exp_images.append(imgs_b64)
+                    if exp_texts or exp_images:
+                        responses, original_inputs, original_outputs = self.llm.chat(
+                            messages=messages, stream=False,
+                            experience_texts=exp_texts if exp_texts else None,
+                            experience_images=exp_images if exp_images else None
+                        )
+                    else:
+                        responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
+                except Exception as e:
+                    self.logger.warning(f"[HybridMemory] continuous bridge failed: {e}")
+                    responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
+            else:
+                # Call the LLM with function calling
+                responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
         meta_data['original_inputs'] = original_inputs
         meta_data['original_outputs'] = original_outputs
         meta_data['original_responses'] = responses
@@ -752,6 +802,33 @@ Actions to evaluate:
                 if 'image' in obs:
                     # Generate a description of the current page using LLM
                     page_description = self._generate_page_description(obs["image"])
+                    # Inject hybrid memory phase exemplars if enabled
+                    try:
+                        if self.hybrid_retriever is not None:
+                            topk = getattr(self.args, 'hybrid_k', 3)
+                            exemplars = self.hybrid_retriever.retrieve(
+                                intent=current_task,
+                                image_b64=obs['image'],
+                                domain=self.args.domain,
+                                k=topk,
+                                page_description=page_description
+                            )
+                            if exemplars:
+                                self.last_hybrid_exemplars = exemplars
+                                # Build a compact exemplar block
+                                lines = ["[Phase Exemplars]"]
+                                for ex in exemplars:
+                                    priors = ex.get("priors") or {}
+                                    priors_str = ", ".join(f"{k}:{v}" for k, v in list(priors.items())[:3])
+                                    lines.append(f"- {ex.get('role','')} | {ex.get('summary','')}")
+                                    if priors_str:
+                                        lines.append(f"  priors: {priors_str}")
+                                messages.append({
+                                    'role': 'user',
+                                    'content': "\n".join(lines)
+                                })
+                    except Exception as e:
+                        self.logger.warning(f"[HybridMemory] retrieval failed: {e}")
                     # Inject reasoning bank hints at the first turn when enabled
                     if getattr(self.args, 'use_reasoning_bank', False) and self.reasoning_bank is not None:
                         try:

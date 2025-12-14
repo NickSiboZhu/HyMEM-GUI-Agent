@@ -73,7 +73,11 @@ class TestRunner:
             sleep_after_execution=args.sleep_after_execution,
             args=args,  # Pass args to the environment
         )
-        self.evaluate_model = load_tool_llm(self.args, model_name='qwen2.5-vl')
+        # IMPORTANT: do not hardcode a tool model here.
+        # This model is used by the environment to judge whether an action changed the page
+        # (image comparison) and by the WebVoyager evaluator. It must match whatever server
+        # the user actually has running (e.g., qwen3-vl on :8007).
+        self.evaluate_model = load_tool_llm(self.args)
         self.evaluator = LLMEvaluator(vllm_client=self.evaluate_model)
         
     def run(self, config_file_list: list[str]):

@@ -165,6 +165,13 @@ def config() -> argparse.Namespace:
                        help="Enable debug mode")
     
     parser.add_argument("--datetime", type=str, default=None)
+    # Hybrid memory
+    parser.add_argument("--use_hybrid_memory", action='store_true', default=False,
+                       help="Enable hierarchical hybrid graph-latent memory")
+    parser.add_argument("--hybrid_index_dir", type=str, default="hybrid_index",
+                       help="Directory for hybrid memory index")
+    parser.add_argument("--hybrid_k", type=int, default=3,
+                       help="Top-K phase exemplars to retrieve")
     
     args = parser.parse_args()
     args.instruction_path = 'agent/prompts/jsons/p_cot_ground_actree_2s.json'
