@@ -126,7 +126,8 @@ class TestRunner:
         #     return
         terminated = False
         meta_data = {"action_history": [],
-                     "response_history": []}
+                     "response_history": [],
+                     "clean_intent": intent}  # Store original intent before pollution
         
         print("config_file: ", config_file)
         
@@ -173,7 +174,8 @@ class TestRunner:
                 # Clear trajectory and start fresh for new sub-query
                 trajectory = [state_info]
                 meta_data = {"action_history": [],
-                             "page": self.env.page}
+                             "page": self.env.page,
+                             "clean_intent": intent_list[sub_query_idx]}  # Store clean intent for this subtask
                 print("CURRENT: ", current_url)
             
             # Process current sub-query

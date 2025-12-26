@@ -106,8 +106,11 @@ class Memory:
             print('Generating new memory index...')
             self._load_all_conversations()
             self._create_faiss_index()
-            os.makedirs(f"memory_index", exist_ok=True)
-            self.save_index(f"memory_index/{'multimodal' if multimodal else 'text'}_{self.faiss_index.ntotal}")
+            if self.faiss_index is not None:
+                os.makedirs(f"memory_index", exist_ok=True)
+                self.save_index(f"memory_index/{'multimodal' if multimodal else 'text'}_{self.faiss_index.ntotal}")
+            else:
+                logger.warning("No memories loaded, FAISS index was not created.")
         else:
             print(f'Loading memory index from {faiss_index_path}...')
             self.load_index(faiss_index_path)
@@ -116,10 +119,20 @@ class Memory:
         """Load all conversations from the training data directory into a single pool."""
         print("Loading all conversations from training data path: ", self.training_data_path)
         success_folders = []
-        for root, dirs, files in os.walk(self.training_data_path):
-            for dir_name in dirs:
-                if dir_name == 'success':
-                    success_folders.append(os.path.join(root, dir_name))
+        print(f"Walking directory: {self.training_data_path}")
+        for root, dirs, files in os.walk(self.training_data_path, followlinks=True):
+            if 'success' in dirs:
+                 success_path = os.path.join(root, 'success')
+                 success_folders.append(success_path)
+                 print(f"Found success folder: {success_path}")
+            
+            # Legacy/Alternate logic (original code was checking dir_name in dirs loop)
+            # for dir_name in dirs:
+            #     if dir_name == 'success':
+            #         success_folders.append(os.path.join(root, dir_name))
+        
+        print(f"Total success folders found: {len(success_folders)}")
+        total_conversations = 0
         for success_folder in success_folders:
             dataset = success_folder.split('/')[-3]
             domain = success_folder.split('/')[-2]

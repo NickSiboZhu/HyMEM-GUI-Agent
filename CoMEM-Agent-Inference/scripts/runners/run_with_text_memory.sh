@@ -1,5 +1,5 @@
 #!/bin/bash
-# Example: Run evaluation with text-based experience memory enabled
+# Example: Run evaluation with discrete memory enabled
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "${SCRIPT_DIR}/run_agent.sh" \
@@ -7,5 +7,5 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     --domain shopping \
     --model qwen2.5-vl \
     --max_steps 15 \
-    --use_memory \
+    --use_discrete_memory \
     --collect_training_data

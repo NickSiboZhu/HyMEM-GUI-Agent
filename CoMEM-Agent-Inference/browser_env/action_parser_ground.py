@@ -442,8 +442,8 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 print("No URL provided for GOTO_URL action")
 
         elif action_type == ActionTypes.STOP:
-            # Handle stop action
-            answer = response.get("answer", "Task completed")
+            # Handle stop action - check for 'answer', 'reason', or 'reasoning' fields
+            answer = response.get("answer") or response.get("reason") or response.get("reasoning") or "Task completed"
             reasoning = response.get("reasoning", "")
             
             print(f"Task finished: {answer}")

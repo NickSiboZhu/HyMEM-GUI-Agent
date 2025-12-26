@@ -58,12 +58,18 @@ class DirectTransformersModel:
         self.checkpoint_path = kwargs.get('checkpoint_path', model_name)
         self.args = kwargs.get('args', None)
         # Load processor and tokenizer
-        self.processor = AutoProcessor.from_pretrained("Qwen/Qwen2.5-VL-7B-Instruct", use_fast=True)
+        self.processor = AutoProcessor.from_pretrained(self.checkpoint_path, use_fast=True)
         self.tokenizer = self.processor.tokenizer
         
         # Import the custom model class
-        path = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-train'
-        sys.path.append(path)
+        train_repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "CoMEM-Agent-train"))
+        if not os.path.isdir(train_repo_root):
+            raise FileNotFoundError(
+                f"Could not find CoMEM-Agent-train at {train_repo_root}. "
+                "Expected this repo layout: <root>/CoMEM-Agent-Inference and <root>/CoMEM-Agent-train."
+            )
+        if train_repo_root not in sys.path:
+            sys.path.insert(0, train_repo_root)
         if 'full-sft' in self.args.model:
             print('Using full-sft model')
             from src_agent.training.qwenVL_inference_full_sft import Qwen2_5_VLForConditionalGeneration_new
@@ -77,6 +83,102 @@ class DirectTransformersModel:
             device_map="auto",
             low_cpu_mem_usage=True
         )
+        
+        # Load model_inf weights from checkpoint with key remapping
+        # Checkpoint has old structure: model_inf.model.layers.* and model_inf.visual.*
+        # Current model expects: model_inf.model.language_model.layers.* and model_inf.model.visual.*
+        self._load_model_inf_from_checkpoint()
+    
+    def _load_model_inf_from_checkpoint(self):
+        """Load model_inf and knowledge_processor weights from checkpoint with key remapping.
+        
+        The checkpoint uses old key structure:
+        - model_inf.model.layers.* -> model_inf.model.language_model.layers.*
+        - model_inf.model.embed_tokens.* -> model_inf.model.language_model.embed_tokens.*
+        - model_inf.model.norm.* -> model_inf.model.language_model.norm.*
+        - model_inf.visual.* -> model_inf.model.visual.*
+        - knowledge_processor.* -> knowledge_processor.* (Q-Former, no remapping needed)
+        """
+        import os
+        from safetensors import safe_open
+        
+        # Find all safetensor files in checkpoint
+        safetensor_files = [f for f in os.listdir(self.checkpoint_path) if f.endswith('.safetensors')]
+        if not safetensor_files:
+            print("No safetensor files found in checkpoint, skipping weight loading")
+            return
+        
+        # Collect model_inf and knowledge_processor weights from checkpoint
+        checkpoint_model_inf_weights = {}
+        checkpoint_knowledge_processor_weights = {}
+        for sf_file in safetensor_files:
+            sf_path = os.path.join(self.checkpoint_path, sf_file)
+            with safe_open(sf_path, framework='pt', device='cpu') as f:
+                for key in f.keys():
+                    if key.startswith('model_inf.'):
+                        checkpoint_model_inf_weights[key] = f.get_tensor(key)
+                    elif key.startswith('knowledge_processor.'):
+                        checkpoint_knowledge_processor_weights[key] = f.get_tensor(key)
+        
+        print(f"Found {len(checkpoint_model_inf_weights)} model_inf weights and {len(checkpoint_knowledge_processor_weights)} knowledge_processor weights in checkpoint")
+        
+        if not checkpoint_model_inf_weights and not checkpoint_knowledge_processor_weights:
+            print("No model_inf or knowledge_processor weights found in checkpoint")
+            return
+        
+        # Remap model_inf keys from old structure to new structure
+        remapped_weights = {}
+        for old_key, tensor in checkpoint_model_inf_weights.items():
+            new_key = old_key
+            
+            if old_key.startswith('model_inf.model.layers.'):
+                new_key = old_key.replace('model_inf.model.layers.', 'model_inf.model.language_model.layers.')
+            elif old_key.startswith('model_inf.model.embed_tokens'):
+                new_key = old_key.replace('model_inf.model.embed_tokens', 'model_inf.model.language_model.embed_tokens')
+            elif old_key.startswith('model_inf.model.norm'):
+                new_key = old_key.replace('model_inf.model.norm', 'model_inf.model.language_model.norm')
+            elif old_key.startswith('model_inf.visual.'):
+                new_key = old_key.replace('model_inf.visual.', 'model_inf.model.visual.')
+            # model_inf.lm_head stays the same
+            
+            remapped_weights[new_key] = tensor
+        
+        # Add knowledge_processor weights (no remapping needed)
+        for key, tensor in checkpoint_knowledge_processor_weights.items():
+            remapped_weights[key] = tensor
+        
+        # Load remapped weights into model
+        model_state_dict = self.model.state_dict()
+        loaded_count = 0
+        kp_loaded_count = 0
+        missing_keys = []
+        
+        # Debug: Check if knowledge_processor keys exist in model
+        kp_keys_in_model = [k for k in model_state_dict.keys() if 'knowledge_processor' in k]
+        print(f"[Debug] Model has {len(kp_keys_in_model)} knowledge_processor keys")
+        if kp_keys_in_model:
+            print(f"[Debug] First 3 model kp keys: {kp_keys_in_model[:3]}")
+        
+        for key, tensor in remapped_weights.items():
+            if key in model_state_dict:
+                if model_state_dict[key].shape == tensor.shape:
+                    model_state_dict[key] = tensor.to(model_state_dict[key].dtype)
+                    loaded_count += 1
+                    if key.startswith('knowledge_processor.'):
+                        kp_loaded_count += 1
+                        print(f"[Debug] Loaded Q-Former key: {key}")
+                else:
+                    print(f"Shape mismatch for {key}: checkpoint {tensor.shape} vs model {model_state_dict[key].shape}")
+            else:
+                missing_keys.append(key)
+                if key.startswith('knowledge_processor.'):
+                    print(f"[Debug] Q-Former key NOT FOUND in model: {key}")
+        
+        # Load the updated state dict
+        self.model.load_state_dict(model_state_dict, strict=False)
+        print(f"Loaded {loaded_count} weights from checkpoint (including {kp_loaded_count} Q-Former weights)")
+        if missing_keys:
+            print(f"Warning: {len(missing_keys)} keys not found in model (first 5): {missing_keys[:5]}")
         
     def process_vision_info(self, conversation):
         """Process vision information from conversation"""
@@ -184,7 +286,6 @@ class DirectTransformersModel:
             top_p=self.top_p,
         )
         
-        print('generated_ids', generated_ids)
         generated_ids_trimmed = [
             out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs_with_experience.input_ids, generated_ids)
         ]
@@ -331,9 +432,13 @@ def create_direct_transformers_model(args: argparse.Namespace, model_name: str =
     else:
         model_name = model_name_map.get(model_name, model_name)
     
+    checkpoint_path = getattr(args, "checkpoint_path", None)
+    if checkpoint_path is None:
+        checkpoint_path = model_name
+    
     return DirectTransformersModel(
         model_name=model_name,
-        checkpoint_path=args.checkpoint_path if hasattr(args, 'checkpoint_path') else model_name,
+        checkpoint_path=checkpoint_path,
         temperature=0.1,
         top_p=0.001,
         args=args,

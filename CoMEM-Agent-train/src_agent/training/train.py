@@ -2,7 +2,7 @@ import os
 import torch
 from peft import LoraConfig, get_peft_model
 import ast
-from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2VLForConditionalGeneration, HfArgumentParser, Qwen2_5_VLForConditionalGeneration
+from transformers import AutoConfig, AutoProcessor, BitsAndBytesConfig, Qwen2VLForConditionalGeneration, HfArgumentParser, Qwen2_5_VLForConditionalGeneration
 from trainer import QwenTrainer
 from data import make_supervised_data_module
 from params import DataArguments, ModelArguments, TrainingArguments
@@ -17,6 +17,22 @@ from qwenVL_compressor2 import Qwen2VLForConditionalGeneration_new
 # os.environ["WANDB_LOG_MODEL"] = "checkpoint"
 # os.environ["WANDB_WATCH"] = "true"
 local_rank = None
+
+
+def is_qwen2_5_vl_model_id(model_id: str) -> bool:
+    """
+    Determine whether `model_id` points to a Qwen2.5-VL model.
+
+    Prefer config-based detection so local paths work reliably without requiring any
+    naming conventions (e.g. containing the substring "Qwen2.5").
+    """
+    if model_id is None:
+        raise ValueError("model_id must not be None")
+    config = AutoConfig.from_pretrained(model_id)
+    model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        raise ValueError(f"Could not read `model_type` from config for model_id={model_id!r}")
+    return model_type == "qwen2_5_vl"
 
 def rank0_print(*args):
     if local_rank == 0 or local_rank == '0' or local_rank is None:
@@ -77,7 +93,9 @@ def train():
     
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
     
-    if "Qwen2.5" in model_args.model_id:
+    use_qwen2_5 = is_qwen2_5_vl_model_id(model_args.model_id)
+
+    if use_qwen2_5:
         # Liger-kernel for Qwen2.5 is not supported yet.
         replace_qwen2_5_with_mixed_modality_forward(use_liger=training_args.use_liger)
     else:
@@ -127,7 +145,7 @@ def train():
             )
         ))
 
-    if "Qwen2.5" in model_args.model_id:
+    if use_qwen2_5:
         # EDIT: rewrite the model loading to use the new class
         print('Loading Qwen2.5 model...')
         model = Qwen2_5_VLForConditionalGeneration_new.from_pretrained(

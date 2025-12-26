@@ -203,7 +203,7 @@ def create_test_file_list_webvoyager(domain: str, start_idx: int = 0, end_idx: i
     Returns:
         List of test file paths
     """
-    data_root = 'data/webvoyager'
+    data_root = 'data/benchmarks/webvoyager'
     all_items = os.listdir(data_root) 
     all_domains = [item for item in all_items if os.path.isdir(os.path.join(data_root, item))]
     # if domain not in all_domains and domain != 'all':

@@ -196,7 +196,7 @@ def main():
     prepare(args)
     logger.info(f"Domain: {domain}")
     logger.info(f"Observation context length: {args.max_obs_length}")
-    logger.info(f"Use memory: {args.use_memory}")
+    logger.info(f"Use discrete memory: {getattr(args, 'use_discrete_memory', False)}")
     
     # Load grounding model using vLLM
     grounding_model = load_grounding_model_vllm(args)

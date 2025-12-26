@@ -12,9 +12,7 @@ import numpy as np
 import sys
 import copy
 import os
-module_path = "/home/wenyi/CoMEM-Agent/CoMEM-Agent-train"
-sys.path.append(module_path)
-from src_agent.training.qformer import QFormer
+from .qformer import QFormer
 
 logger = logging.get_logger(__name__)
 

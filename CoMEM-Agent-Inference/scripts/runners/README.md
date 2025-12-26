@@ -63,7 +63,7 @@ bash scripts/runners/run_agent.sh \
     --domain wikipedia \
     --model gemini \
     --max_steps 15 \
-    --use_memory
+    --use_discrete_memory
 ```
 
 See `bash scripts/runners/run_agent.sh --help` for all available options.
@@ -117,20 +117,16 @@ See `bash scripts/runners/run_agent.sh --help` for all available options.
 
 ## Memory Types
 
-### Text Memory
-Traditional approach that converts trajectories to text tokens:
+### Discrete Memory
+Retrieves similar trajectories, summarizes them with VLM, and injects concise insights:
 ```bash
---use_memory
+--use_discrete_memory
 ```
 
-Pros:
-- Simple implementation
-- Human-readable
-
-Cons:
-- Context length grows with trajectory length
-- Loses visual details (widget positions, sizes)
-- Performance degrades with long prompts
+Features:
+- Retrieval-augmented approach (FAISS + CLIP)
+- VLM-generated summaries with actionable takeaways
+- Cached summaries for efficiency
 
 ### Continuous Memory (CoMEM)
 Our approach that encodes trajectories into fixed-length embeddings:

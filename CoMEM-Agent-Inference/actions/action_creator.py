@@ -196,8 +196,10 @@ def create_action_from_function_call(func_name: str, func_args: Dict[str, Any]) 
             reasoning=func_args.get('reasoning', '')
         )
     elif func_name == 'stop':
+        # Check for 'answer', 'reason', or 'reasoning' fields
+        answer = func_args.get('answer') or func_args.get('reason') or func_args.get('reasoning') or 'Task completed'
         return create_stop_action(
-            answer=func_args.get('answer', 'Task completed'),
+            answer=answer,
             reasoning=func_args.get('reasoning', '')
         )
     elif func_name == 'select':

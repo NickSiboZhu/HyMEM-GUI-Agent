@@ -9,9 +9,7 @@ from transformers.cache_utils import DynamicCache
 from torch.nn import CrossEntropyLoss
 from transformers.utils import logging
 import numpy as np
-import sys 
-sys.path.insert(0, '/home/wenyi/CoMEM-Agent/CoMEM-Agent-train/src_agent/training')
-from qformer import QFormer
+from .qformer import QFormer
 from transformers import AutoTokenizer
 logger = logging.get_logger(__name__)
 
@@ -40,10 +38,10 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         self.post_init()
         
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.language_model.embed_tokens
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.language_model.embed_tokens = value
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -323,7 +321,7 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         )
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
         if inputs_embeds is None:
-            inputs_embeds = self.model.embed_tokens(input_ids)
+            inputs_embeds = self.model.language_model.embed_tokens(input_ids)
             if pixel_values is not None:
                 pixel_values = pixel_values.type(self.visual.dtype)
                 image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
@@ -406,12 +404,19 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
             final_position_ids = position_ids + self.shift_length  ### remember to add knowledege length to the position ids
         concatenated_embeddings = concatenated_embeddings.to(self.model_inf.device)
         final_position_ids = final_position_ids.to(self.model_inf.device)
-        # print('run inference model')
+        
+        # Ensure dtype matches model_inf expectations (bfloat16)
+        if concatenated_embeddings.dtype != torch.bfloat16:
+            concatenated_embeddings = concatenated_embeddings.to(torch.bfloat16)
+        
+        # Create proper attention mask for the concatenated sequence
+        batch_size, seq_len, _ = concatenated_embeddings.shape
+        combined_attention_mask = torch.ones(batch_size, seq_len, device=concatenated_embeddings.device, dtype=torch.long)
+        
         outputs = self.model_inf(
             input_ids=None,
             position_ids=final_position_ids,
-            # attention_mask=attention_mask,
-            attention_mask=None,
+            attention_mask=combined_attention_mask,
             past_key_values=past_key_values,
             inputs_embeds=concatenated_embeddings,
             use_cache=True,
@@ -421,7 +426,9 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
             cache_position=None,
         )
         hidden_states = outputs.hidden_states[-1]
-        logits = self.lm_head(hidden_states)
+        
+        # Use model_inf's lm_head (pretrained weights)
+        logits = self.model_inf.lm_head(hidden_states)
         loss = None
         if labels is not None:
             # Upcast to float if we need to compute the loss to avoid potential precision issues
@@ -509,7 +516,7 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
             # k_attention_mask = attention_mask[0]
             k_attention_mask = torch.ones(k_input_id.shape[0], k_input_id.shape[1]).to(k_input_id.device)
             # Get embeddings
-            k_inputs_embed = self.model.embed_tokens(k_input_id)
+            k_inputs_embed = self.model.language_model.embed_tokens(k_input_id)
             
             # Process pixel values if provided
             if k_pixel_value is not None:

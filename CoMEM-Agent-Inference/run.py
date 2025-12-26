@@ -28,7 +28,8 @@ def main():
     # Prepare environment
     prepare(args)
     logger.info(f"Observation context length: {args.max_obs_length}")
-    logger.info(f"Use memory: {args.use_memory}")
+    logger.info(f"Use discrete memory: {getattr(args, 'use_discrete_memory', False)}")
+    logger.info(f"Use graph memory: {getattr(args, 'use_graph_memory', False)}")
     
     # Load model and agent
     # model, tokenizer = load_model(args)

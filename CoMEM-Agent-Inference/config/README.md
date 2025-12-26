@@ -21,8 +21,8 @@ Centralized argument parsing and configuration management for the GUI Agent.
 - `--model`: Model selection (qwen2.5-vl, ui-tars, etc.)
 
 ### Memory & Experience
-- `--use_memory`: Enable experience memory
-- `--use_continuous_memory`: Use continuous memory with transformers
+- `--use_discrete_memory`: Enable discrete memory (VLM-summarized trajectory retrieval)
+- `--use_continuous_memory`: Use continuous memory with trained Q-Former
 - `--memory_retrieval_topk`: Number of memories to retrieve
 
 ### Evaluation

@@ -7,8 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     --domain test \
     --model qwen2.5-vl \
     --max_steps 15 \
-    --use_memory \
     --use_continuous_memory
+    # --use_discrete_memory  # Add for hybrid memory
     # --collect_training_data
     # --model ui-tars \
     # --checkpoint_path WenyiWU0111/lora_qformer_uitars_test_V1-400_merged

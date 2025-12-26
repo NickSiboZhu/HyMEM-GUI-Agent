@@ -3,7 +3,8 @@ import argparse
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional, Union
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
 import base64
 from PIL import Image
 from io import BytesIO
@@ -74,7 +75,10 @@ class FunctionCallAgent:
         # Initialize direct model
         self.llm = create_direct_model(args)
         # Initialize tool LLM for tools that need it
-        self.tool_llm = load_tool_llm(args)  
+        self.tool_llm = load_tool_llm(args)
+        
+        # Flag to use checkpoint model for discrete memory operations
+        self.discrete_memory_use_checkpoint = getattr(args, 'discrete_memory_use_checkpoint', False)
         
         # Define functions for the agent
         function_list = self._define_functions()
@@ -84,6 +88,7 @@ class FunctionCallAgent:
         self.args = args
         self.logger = logging.getLogger("logger")
         self.current_step = 0
+        self.discrete_memory_cache: Dict[str, str] = {}
         
         # Initialize function map for tools
         self.function_map = {}
@@ -93,7 +98,11 @@ class FunctionCallAgent:
         print('*'*50, 'function_map', '*'*50)
         
         training_data_dir = getattr(args, 'training_data_dir', 'training_data')
-        memory_data_dir = getattr(args, 'memory_data_dir', 'training_data')
+        memory_data_dirs = getattr(args, 'memory_data_dir', ['training_data'])
+        # Ensure memory_data_dirs is a list
+        if isinstance(memory_data_dirs, str):
+            memory_data_dirs = [memory_data_dirs]
+        self.memory_data_dirs = memory_data_dirs
         # Initialize training data collector if enabled
         if hasattr(args, 'collect_training_data') and args.collect_training_data:
             from utils.training_data_collector import TrainingDataCollector, get_collector, set_collector
@@ -108,16 +117,16 @@ class FunctionCallAgent:
         else:
             self.training_collector = None
         
-        # Initialize memory system if enabled
-        if  hasattr(args, 'use_memory') and args.use_memory:
+        # Initialize discrete memory system if enabled
+        if hasattr(args, 'use_discrete_memory') and args.use_discrete_memory:
             from memory.experience_memory import Memory
             # Determine if multimodal memory should be used
             multimodal = True
             # Check if there's a saved index path
             faiss_index_path = getattr(args, 'faiss_index_path', None)
-            print(f"Initializing Memory system (multimodal: {multimodal})...")
-            self.memory = Memory(training_data_path=memory_data_dir, multimodal=multimodal, faiss_index_path=faiss_index_path, agent=self, bank_size=args.bank_size)
-            print("Memory system initialized successfully")
+            print(f"Initializing Discrete Memory system (multimodal: {multimodal})...")
+            self.memory = Memory(training_data_path=self.memory_data_dirs[0], multimodal=multimodal, faiss_index_path=faiss_index_path, agent=self, bank_size=args.bank_size)
+            print("Discrete Memory system initialized successfully")
             self.experience_memory = None
             self.experience_texts, self.experience_images, self.file_id_list = None, None, None
         else:
@@ -177,6 +186,56 @@ class FunctionCallAgent:
                 self.hybrid_retriever = HybridRetriever(getattr(self.args, 'hybrid_index_dir', 'hybrid_index'))
         except Exception as e:
             self.logger.warning(f"[HybridMemory] initialization failed: {e}")
+        
+        # Initialize graph memory system (optional)
+        self.graph_memory = None
+        self.graph_memory_retriever = None
+        self.graph_memory_block = None  # Cached graph memory guidance
+        if getattr(self.args, 'use_graph_memory', False):
+            try:
+                from graph_memory import TagExtractor, GraphBuilder, GraphMemoryRetriever
+                from memory.help_functions import CLIPMultimodalSimilarity
+                
+                # Initialize tag extractor with tool LLM
+                tag_cache_path = getattr(self.args, 'graph_tag_cache_path', 'graph_memory_cache/tags.json')
+                tag_extractor = TagExtractor(llm=self.tool_llm, cache_path=tag_cache_path)
+                
+                # Initialize graph builder
+                self.graph_memory = GraphBuilder(tag_extractor=tag_extractor)
+                
+                # Load existing graph if path provided
+                graph_index_path = getattr(self.args, 'graph_memory_index_path', None)
+                if graph_index_path:
+                    try:
+                        self.graph_memory.load(graph_index_path)
+                        self.logger.info(f"[GraphMemory] Loaded graph from {graph_index_path}")
+                    except Exception as e:
+                        self.logger.warning(f"[GraphMemory] Failed to load graph: {e}")
+                
+                # Initialize embedding model for retrieval (multimodal, same as discrete memory)
+                embedding_model = CLIPMultimodalSimilarity()
+                
+                # Initialize retriever
+                expand_hops = getattr(self.args, 'graph_expand_hops', 1)
+                self.graph_memory_retriever = GraphMemoryRetriever(
+                    graph_builder=self.graph_memory,
+                    embedding_model=embedding_model,
+                    expand_hops=expand_hops
+                )
+                
+                self.logger.info(f"[GraphMemory] Initialized with {len(self.graph_memory)} trajectories")
+            except Exception as e:
+                self.logger.warning(f"[GraphMemory] initialization failed: {e}")
+                self.graph_memory = None
+                self.graph_memory_retriever = None
+        
+        # Dynamic memory update state (for use_dynamic_memory_update feature)
+        self.current_raw_takeaways = None  # List[TaggedTrajectory] - for checkpoint comparison
+        self.memory_update_count = 0        # int - track how many updates occurred
+        self.clean_intent = None            # str - original intent without instructions/errors for retrieval
+        
+        if getattr(self.args, 'use_dynamic_memory_update', False):
+            self.logger.info("[DynamicMemory] Dynamic memory update ENABLED")
 
     
     def _define_functions(self) -> List[str]:
@@ -298,14 +357,23 @@ class FunctionCallAgent:
         # Resolve prompt file paths relative to this file's location
         agent_dir = os.path.dirname(os.path.abspath(__file__))
         
-        if self.args.use_memory and self.memory is not None:
+        # Build discrete memory (only once per task - cached in self.experience_memory)
+        if getattr(self.args, "use_discrete_memory", False) and self.memory is not None and self.experience_memory is None:
             first_image = self._get_first_screenshot(trajectory)
-            if self.experience_memory is None:
-                print(f'constructing experience memory with similar_num: {self.args.similar_num}')
-                self.experience_memory, self.experience_texts, self.experience_images, self.file_id_list = self.memory.construct_experience_memory(intent, self, current_image=first_image, 
-                                                                                 dataset=self.args.evaluation_type, domain=self.args.domain, 
-                                                                                 similar_num=self.args.similar_num)
-        else:
+            print(f'[Discrete Memory] Retrieving similar trajectories with similar_num: {self.args.similar_num}')
+            _, self.experience_texts, self.experience_images, self.file_id_list = self.memory.construct_experience_memory(
+                intent, self, current_image=first_image,
+                dataset=self.args.evaluation_type, domain=self.args.domain,
+                similar_num=self.args.similar_num
+            )
+            self.experience_memory = self._build_discrete_memory_block(
+                intent=intent,
+                file_id_list=self.file_id_list,
+                experience_actions=self.experience_texts,
+                experience_images=self.experience_images,
+                current_image=first_image,  # Pass current screenshot for digestion
+            )
+        elif self.experience_memory is None:
             examples_path = os.path.join(agent_dir, "prompts", "examples.txt")
             if os.path.exists(examples_path):
                 with open(examples_path, 'r') as f:
@@ -313,6 +381,23 @@ class FunctionCallAgent:
             else:
                 # Fallback: empty examples if file doesn't exist
                 self.experience_memory = ""
+        
+        # Build graph memory block if enabled (only once per task)
+        if getattr(self.args, "use_graph_memory", False) and self.graph_memory_retriever is not None and self.graph_memory_block is None:
+            try:
+                first_image = self._get_first_screenshot(trajectory)
+                # Use clean_intent for retrieval to avoid instruction/error pollution
+                retrieval_intent = self.clean_intent if self.clean_intent else intent
+                self.graph_memory_block = self._build_graph_memory_block(
+                    intent=retrieval_intent,
+                    current_image=first_image,
+                )
+                # Append graph memory to experience memory
+                if self.graph_memory_block:
+                    self.experience_memory = self.experience_memory + "\n\n" + self.graph_memory_block
+                    self.logger.info(f"[GraphMemory] Added graph memory block to prompt")
+            except Exception as e:
+                self.logger.warning(f"[GraphMemory] Failed to build graph memory block: {e}")
                 
         system_prompt_path = os.path.join(agent_dir, "prompts", "system_prompt.txt")
         if os.path.exists(system_prompt_path):
@@ -340,6 +425,957 @@ Available tools:
                  system_prompt += f"\n\nSystem check: {status_note}"
              
         return system_prompt
+
+    def _load_discrete_memory_cache(self) -> Dict[str, str]:
+        cache_path = getattr(self.args, "discrete_memory_cache_path", None)
+        if cache_path is None:
+            raise ValueError("discrete_memory_cache_path must not be None when use_discrete_memory is enabled")
+        cache_file = Path(cache_path)
+        if not cache_file.exists():
+            return {}
+        payload = json.loads(cache_file.read_text())
+        if not isinstance(payload, dict):
+            raise ValueError(f"Invalid discrete memory cache format in {cache_path}: expected JSON object")
+        summaries = payload.get("summaries")
+        if summaries is None:
+            raise ValueError(f"Invalid discrete memory cache format in {cache_path}: missing 'summaries'")
+        if not isinstance(summaries, dict):
+            raise ValueError(f"Invalid discrete memory cache format in {cache_path}: 'summaries' must be an object")
+        for k, v in summaries.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError(f"Invalid discrete memory cache entry in {cache_path}: keys/values must be strings")
+        return summaries
+
+    def _save_discrete_memory_cache(self, summaries: Dict[str, str]) -> None:
+        cache_path = getattr(self.args, "discrete_memory_cache_path", None)
+        if cache_path is None:
+            raise ValueError("discrete_memory_cache_path must not be None when use_discrete_memory is enabled")
+        cache_file = Path(cache_path)
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"summaries": summaries}
+        cache_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+
+    def _format_actions_for_summary(self, actions: List[Dict], max_actions: int) -> str:
+        if not isinstance(actions, list):
+            raise ValueError(f"actions must be a list, got {type(actions)}")
+        lines: List[str] = []
+        for a in actions[:max_actions]:
+            if not isinstance(a, dict):
+                raise ValueError(f"action must be a dict, got {type(a)}")
+            name = a.get("name")
+            args = a.get("arguments")
+            if not isinstance(name, str):
+                raise ValueError("action['name'] must be a string")
+            if not isinstance(args, dict):
+                raise ValueError("action['arguments'] must be a dict")
+            reasoning = args.get("reasoning", "")
+            if not isinstance(reasoning, str):
+                raise ValueError("action['arguments']['reasoning'] must be a string")
+            lines.append(f"- {name}: {reasoning}")
+        return "\n".join(lines)
+
+    def _get_discrete_memory_llm(self):
+        """Get the LLM to use for discrete memory summarization/digestion.
+        
+        If discrete_memory_use_checkpoint is True, use the main LLM (fine-tuned checkpoint).
+        Otherwise, use tool_llm (base model via vLLM).
+        """
+        if self.discrete_memory_use_checkpoint:
+            self.logger.info("[Discrete Memory] Using checkpoint model (main LLM) for summarization/digestion")
+            return self.llm
+        else:
+            return self.tool_llm
+
+    def _summarize_trajectory_with_vlm(
+        self,
+        task: str,
+        actions_text: str,
+        image_b64: Optional[str],
+        experience_texts: Optional[List[List[Dict]]] = None,
+        experience_images: Optional[List[List[str]]] = None,
+        file_id_list: Optional[List[str]] = None,
+    ) -> str:
+        discrete_llm = self._get_discrete_memory_llm()
+        if discrete_llm is None:
+            raise ValueError("LLM is required for trajectory summary generation")
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("task must be a non-empty string")
+        if not isinstance(actions_text, str) or not actions_text.strip():
+            raise ValueError("actions_text must be a non-empty string")
+
+        system = (
+            "You extract actionable heuristics from SUCCESSFUL GUI agent trajectories.\n"
+            "Return EXACTLY 1 sentence starting with 'takeaway:' in this format:\n"
+            "takeaway: <ONE concise actionable heuristic>\n"
+            "Constraints:\n"
+            "- Focus on WHAT strategy worked (not what the agent did).\n"
+            "- Must start with 'takeaway:' (exact substring).\n"
+            "- Keep it under 20 words.\n"
+            "- No quotes, no bullet points, no step-by-step narration, no coordinates/IDs."
+        )
+        user_text = f"Task: {task}\nActions:\n{actions_text}"
+        if image_b64 is None:
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_text},
+            ]
+        else:
+            if not isinstance(image_b64, str) or not image_b64.startswith("data:image"):
+                raise ValueError("image_b64 must be a data:image base64 URL when provided")
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_b64}},
+                ]},
+            ]
+        # Use checkpoint model with experience data (same as action generation)
+        if self.discrete_memory_use_checkpoint:
+            resp, _, _ = discrete_llm.chat(
+                messages=messages, stream=False,
+                experience_texts=experience_texts,
+                experience_images=experience_images,
+                file_id_list=file_id_list,
+            )
+        else:
+            resp, _, _ = discrete_llm.chat(messages=messages, stream=False, temperature=0.0, max_tokens=128)
+        if not hasattr(resp, "content"):
+            raise ValueError("LLM response missing content")
+        summary = resp.content.strip()
+        if not summary:
+            raise ValueError("Empty summary returned by LLM")
+        if "\n" in summary:
+            raise ValueError(f"Summary must be a single line, got: {summary!r}")
+        if summary.lstrip().startswith(("-", "•", "\"")):
+            raise ValueError(f"Summary must not start with bullets/quotes, got: {summary!r}")
+        if not summary.lower().startswith("takeaway:"):
+            raise ValueError(f"Summary must start with 'takeaway:', got: {summary!r}")
+        self.logger.info(f"[Trajectory Summary] ({len(summary.split())} words): {summary}")
+        return summary
+
+    def _digest_discrete_memory(
+        self,
+        current_task: str,
+        current_image: Optional[str],
+        trajectory_summaries: List[str],
+        experience_texts: Optional[List[List[Dict]]] = None,
+        experience_images: Optional[List[List[str]]] = None,
+        file_id_list: Optional[List[str]] = None,
+    ) -> str:
+        """
+        Digest multiple trajectory summaries into a single, task-specific guidance.
+        
+        Instead of injecting all summaries directly, we ask the VLM to analyze them
+        in the context of the current task and screenshot, producing focused guidance.
+        """
+        discrete_llm = self._get_discrete_memory_llm()
+        if discrete_llm is None:
+            raise ValueError("LLM is required for discrete memory digestion")
+        if not trajectory_summaries:
+            raise ValueError("trajectory_summaries cannot be empty")
+        
+        summaries_text = "\n".join(f"- {s}" for s in trajectory_summaries)
+        
+        system = (
+            "You are an expert at analyzing past GUI agent experiences to help with a new task.\n"
+            "Given the current task, current screenshot, and retrieved experience summaries,\n"
+            "synthesize them into focused, actionable guidance.\n\n"
+            "Output format: ONE concise paragraph (2-3 sentences) that answers:\n"
+            "1. Which strategies from past experiences are MOST relevant to this specific task?\n"
+            "2. What key actions or filters should be prioritized?\n\n"
+            "IMPORTANT RULES:\n"
+            "- Focus ONLY on navigation/search strategies, NOT on when to stop.\n"
+            "- Do NOT mention stopping, completing, or finishing the task.\n"
+            "- Do NOT give instructions about providing answers or explanations.\n"
+            "- Be specific to the current task. Do NOT just repeat the summaries.\n"
+            "- Do NOT use bullet points. Write as a coherent paragraph."
+        )
+        
+        user_text = f"Current Task: {current_task}\n\nRetrieved Experience Summaries:\n{summaries_text}"
+        
+        if current_image is None:
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_text},
+            ]
+        else:
+            if not isinstance(current_image, str):
+                raise ValueError("current_image must be a string when provided")
+            # Handle both raw base64 and data URL formats
+            if current_image.startswith("data:image"):
+                image_url = current_image
+            else:
+                # Assume raw base64, add PNG data URL prefix
+                image_url = f"data:image/png;base64,{current_image}"
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                ]},
+            ]
+        
+        self.logger.info("[Discrete Memory] Digesting summaries into task-specific guidance...")
+        # Use checkpoint model with experience data (same as action generation)
+        if self.discrete_memory_use_checkpoint:
+            resp, _, _ = discrete_llm.chat(
+                messages=messages, stream=False,
+                experience_texts=experience_texts,
+                experience_images=experience_images,
+                file_id_list=file_id_list,
+            )
+        else:
+            resp, _, _ = discrete_llm.chat(messages=messages, stream=False, temperature=0.0, max_tokens=256)
+        if not hasattr(resp, "content"):
+            raise ValueError("LLM response missing content")
+        
+        guidance = resp.content.strip()
+        if not guidance:
+            raise ValueError("Empty guidance returned by VLM")
+        
+        self.logger.info(f"[Discrete Memory] Digested guidance ({len(guidance.split())} words): {guidance}")
+        return guidance
+
+    def _build_discrete_memory_block(
+        self,
+        intent: str,
+        file_id_list: List[str],
+        experience_actions: List[List[Dict]],
+        experience_images: List[List[str]],
+        current_image: Optional[str] = None,
+    ) -> str:
+        """
+        Build discrete memory block with two-stage processing:
+        1. Summarize each retrieved trajectory (cached)
+        2. Digest all summaries into task-specific guidance using current task + image
+        """
+        self.logger.info(f"[Discrete Memory] Building summaries for {len(file_id_list)} trajectories...")
+        if self.memory is None:
+            raise ValueError("memory must be initialized to build discrete memory")
+        if not isinstance(file_id_list, list) or not isinstance(experience_actions, list) or not isinstance(experience_images, list):
+            raise ValueError("file_id_list/experience_actions/experience_images must be lists")
+        if not (len(file_id_list) == len(experience_actions) == len(experience_images)):
+            raise ValueError("file_id_list, experience_actions, and experience_images must have the same length")
+
+        # Load cache once per run (lazy)
+        if not self.discrete_memory_cache:
+            self.discrete_memory_cache = self._load_discrete_memory_cache()
+
+        max_actions = int(getattr(self.args, "discrete_memory_max_actions", 8))
+        selected_files = getattr(self.memory, "selected_conversations", None)
+        if not isinstance(selected_files, list):
+            raise ValueError("memory.selected_conversations must be a list of file paths")
+
+        # Stage 1: Collect all trajectory summaries
+        summaries: List[str] = []
+        updated = False
+        for file_id, actions, imgs in zip(file_id_list, experience_actions, experience_images):
+            if not isinstance(file_id, str) or not file_id:
+                raise ValueError("file_id must be a non-empty string")
+            cached = self.discrete_memory_cache.get(file_id)
+            if cached is None:
+                matches = [fp for fp in selected_files if isinstance(fp, str) and fp.endswith(f"/{file_id}.jsonl")]
+                if len(matches) != 1:
+                    raise ValueError(f"Could not uniquely map file_id={file_id!r} to a selected conversation file")
+                memory_file = json.loads(Path(matches[0]).read_text())
+                task = memory_file.get("task_description")
+                if not isinstance(task, str) or not task.strip():
+                    raise ValueError(f"Missing/invalid task_description in {matches[0]}")
+                actions_text = self._format_actions_for_summary(actions, max_actions=max_actions)
+                first_img = imgs[0] if (isinstance(imgs, list) and len(imgs) > 0) else None
+                summary = self._summarize_trajectory_with_vlm(
+                    task=task,
+                    actions_text=actions_text,
+                    image_b64=first_img,
+                    experience_texts=experience_actions,
+                    experience_images=experience_images,
+                    file_id_list=file_id_list,
+                )
+                self.discrete_memory_cache[file_id] = summary
+                updated = True
+            else:
+                summary = cached
+                self.logger.info(f"[Discrete Memory] (cached) {file_id}: {summary}")
+            summaries.append(summary)
+
+        if updated:
+            self._save_discrete_memory_cache(self.discrete_memory_cache)
+
+        # Stage 2: Digest summaries into task-specific guidance
+        digested_guidance = self._digest_discrete_memory(
+            current_task=intent,
+            current_image=current_image,
+            trajectory_summaries=summaries,
+            experience_texts=experience_actions,
+            experience_images=experience_images,
+            file_id_list=file_id_list,
+        )
+
+        return f"[Experience Guidance]\n{digested_guidance}"
+
+    def _build_graph_memory_block(
+        self,
+        intent: str,
+        current_image: Optional[str] = None,
+    ) -> str:
+        """
+        Build graph memory block with diverse trajectory retrieval + digestion.
+        
+        Uses FAISS + graph expansion for diversity, then:
+        1. DISCRETE: Digests takeaways into text guidance for system prompt
+        2. CONTINUOUS: Extracts actions/images for Q-Former (if use_continuous_memory)
+        
+        This makes graph memory TRULY HYBRID.
+        
+        Args:
+            intent: Current task intent
+            current_image: Current screenshot (optional, for multimodal retrieval)
+        
+        Returns:
+            Formatted experience guidance string
+        """
+        if self.graph_memory_retriever is None:
+            return ""
+        
+        self.logger.info(f"[GraphMemory] Building graph memory block for: {intent}...")
+        
+        # Multimodal query text (match discrete-memory convention) + current screenshot
+        query_embedding = None
+        dataset = getattr(self.args, "evaluation_type", "")
+        domain_name = getattr(self.args, "domain", "")
+        query_text = f"{dataset}_{domain_name}: {intent}" if dataset and domain_name else intent
+        
+        # NOTE: We intentionally skip tag-based query expansion for now while validating
+        # the base multimodal retrieval. (Graph expansion/diversity can be re-added later.)
+        query_tags = None
+        
+        # Retrieve diverse trajectories
+        k = getattr(self.args, 'graph_similar_num', 5)
+        results = self.graph_memory_retriever.retrieve(
+            query_embedding=query_embedding,
+            query_text=query_text,
+            query_image=current_image,
+            query_tags=query_tags,
+            k=k
+        )
+        
+        if not results:
+            self.logger.warning("[GraphMemory] No trajectories retrieved")
+            return ""
+        
+        self.logger.info(f"[GraphMemory] Retrieved {len(results)} diverse trajectories")
+        
+        # Store raw takeaways for dynamic memory checkpoint
+        self.current_raw_takeaways = results
+        
+        # Collect takeaways for digestion (DISCRETE MEMORY)
+        takeaways = [traj.takeaway for traj in results]
+        
+        # Log retrieved takeaways and their tags
+        for i, traj in enumerate(results):
+            tag_str = ", ".join(sorted(list(traj.tags)[:5]))
+            self.logger.info(f"  [{i+1}] {traj.id}: {traj.takeaway} | tags: {tag_str}")
+        
+        # ================================================================
+        # CONTINUOUS MEMORY: Extract actions/images for Q-Former
+        # ================================================================
+        if getattr(self.args, 'use_continuous_memory', False):
+            self._extract_continuous_memory_from_graph(results)
+        
+        # Digest takeaways into task-specific guidance (DISCRETE MEMORY)
+        digested_guidance = self._digest_graph_memory(
+            current_task=intent,
+            current_image=current_image,
+            takeaways=takeaways,
+        )
+        
+        return f"[Graph Memory Guidance]\n{digested_guidance}"
+    
+    def _find_trajectory_file(self, stored_path: str, trajectory_id: str) -> Optional[str]:
+        """
+        Find a trajectory file by searching across multiple memory data directories.
+        
+        The stored_path might be from a different machine/directory structure, so we try:
+        1. The stored path directly (if it exists)
+        2. Search in each memory_data_dir for the file by name
+        
+        Args:
+            stored_path: The file path stored in the graph (may not exist locally)
+            trajectory_id: The trajectory ID (used as fallback for filename)
+            
+        Returns:
+            The actual file path if found, None otherwise
+        """
+        import glob
+        
+        # Try the stored path first
+        if stored_path and os.path.exists(stored_path):
+            return stored_path
+        
+        # Extract filename from stored path
+        filename = os.path.basename(stored_path) if stored_path else f"{trajectory_id}.jsonl"
+        
+        # Search across all memory data directories
+        for base_dir in self.memory_data_dirs:
+            # Search recursively for the file
+            pattern = os.path.join(base_dir, '**', filename)
+            matches = glob.glob(pattern, recursive=True)
+            if matches:
+                self.logger.debug(f"[GraphMemory] Found {filename} at {matches[0]}")
+                return matches[0]
+        
+        # Not found
+        self.logger.debug(f"[GraphMemory] Could not find {filename} in any memory_data_dir")
+        return None
+    
+    def _extract_continuous_memory_from_graph(self, results: List) -> None:
+        """
+        Extract actions and images from graph memory results for continuous memory (Q-Former).
+        
+        Populates self.experience_texts, self.experience_images, and self.file_id_list
+        so they can be passed to the Q-Former model during action generation.
+        
+        If actions/images are not in full_data (e.g., loaded from saved graph),
+        tries to reload from the original trajectory file.
+        
+        Args:
+            results: List of TaggedTrajectory objects from graph memory retrieval
+        """
+        # Only populate if not already set by discrete memory
+        if self.experience_texts is not None and self.experience_images is not None:
+            self.logger.info("[GraphMemory] Continuous memory already populated by discrete memory, skipping")
+            return
+        
+        experience_texts = []
+        experience_images = []
+        file_id_list = []
+        
+        for traj in results:
+            full_data = traj.full_data or {}
+            
+            actions = full_data.get('actions', [])
+            images = full_data.get('images', [])
+            
+            # If actions/images not in full_data, try to load from original file
+            if not actions or not images:
+                stored_path = full_data.get('file_path', '')
+                # Search across all memory_data_dirs for the file
+                actual_path = self._find_trajectory_file(stored_path, traj.id)
+                if actual_path:
+                    loaded_actions, loaded_images = self._load_trajectory_for_continuous_memory(actual_path)
+                    if loaded_actions and loaded_images:
+                        actions = loaded_actions
+                        images = loaded_images
+                        self.logger.info(f"[GraphMemory] Loaded {len(actions)} actions from {actual_path}")
+            
+            if not actions or not images:
+                self.logger.warning(f"[GraphMemory] {traj.id} missing actions/images, skipping for continuous memory")
+                continue
+            
+            # Format actions as expected by Q-Former (list of action dicts with reasoning)
+            formatted_actions = []
+            for action in actions:
+                if isinstance(action, dict):
+                    # Ensure proper format: {"name": "...", "arguments": {"reasoning": "..."}}
+                    formatted_actions.append(action)
+                elif isinstance(action, str):
+                    # Handle string actions (legacy format)
+                    formatted_actions.append({"name": "unknown", "arguments": {"reasoning": action}})
+            
+            # Format images with data URL prefix if needed
+            formatted_images = []
+            for img in images:
+                if img is None:
+                    continue
+                if isinstance(img, str):
+                    if img.startswith('data:image'):
+                        formatted_images.append(img)
+                    else:
+                        formatted_images.append(f"data:image/png;base64,{img}")
+            
+            if formatted_actions and formatted_images:
+                experience_texts.append(formatted_actions)
+                experience_images.append(formatted_images)
+                file_id_list.append(traj.id)
+                self.logger.info(f"[GraphMemory→Continuous] {traj.id}: {len(formatted_actions)} actions, {len(formatted_images)} images")
+        
+        if experience_texts and experience_images:
+            self.experience_texts = experience_texts
+            self.experience_images = experience_images
+            self.file_id_list = file_id_list
+            self.logger.info(f"[GraphMemory] Populated continuous memory with {len(experience_texts)} trajectories")
+    
+    def _load_trajectory_for_continuous_memory(self, file_path: str) -> tuple:
+        """
+        Load actions and images from a trajectory file for continuous memory.
+        
+        Args:
+            file_path: Path to the trajectory JSONL file
+            
+        Returns:
+            (actions, images) tuple, or ([], []) if loading fails
+        """
+        import re
+        
+        def parse_action_from_response(response: str) -> Optional[Dict]:
+            """Parse action JSON from response string, handling double-encoded JSON."""
+            if not isinstance(response, str):
+                return None
+            
+            # Handle double-encoded JSON (guiact_converted format)
+            # The response might be a JSON string that contains another JSON string
+            try:
+                if response.startswith('"') and response.endswith('"'):
+                    decoded = json.loads(response)
+                    if isinstance(decoded, str):
+                        response = decoded
+            except json.JSONDecodeError:
+                pass
+            
+            # Try ```json block
+            if "```json" in response:
+                match = re.search(r'```json\s*([\s\S]*?)\s*```', response)
+                if match:
+                    try:
+                        return json.loads(match.group(1))
+                    except json.JSONDecodeError:
+                        pass
+            # Try Action: prefix
+            match = re.search(r'Action:\s*(\{.*\})', response)
+            if match:
+                try:
+                    return json.loads(match.group(1))
+                except json.JSONDecodeError:
+                    pass
+            # Try direct JSON
+            try:
+                obj = json.loads(response)
+                if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            return None
+        
+        def extract_base64_image(round_data: Dict) -> Optional[str]:
+            """Extract base64 image from round messages."""
+            if 'messages' not in round_data:
+                return None
+            for msg in round_data['messages']:
+                content = msg.get('content')
+                if isinstance(content, list):
+                    for item in content:
+                        if item.get('type') == 'image_url':
+                            return item['image_url']['url']
+            return None
+        
+        try:
+            with open(file_path, 'r') as f:
+                data = json.load(f)
+            
+            rounds = data.get('rounds', [])
+            actions = []
+            images = []
+            
+            for r in rounds:
+                response = r.get('response', '')
+                if isinstance(response, list):
+                    response = response[0] if response else ''
+                if isinstance(response, dict) and 'content' in response:
+                    response = response['content']
+                
+                action = parse_action_from_response(response)
+                image = extract_base64_image(r)
+                
+                if action and 'name' in action and image:
+                    actions.append(action)
+                    images.append(image)
+            
+            return actions, images
+            
+        except Exception as e:
+            self.logger.warning(f"[GraphMemory] Error loading {file_path}: {e}")
+            return [], []
+    
+    def _digest_graph_memory(
+        self,
+        current_task: str,
+        current_image: Optional[str],
+        takeaways: List[str],
+        progress_context: Optional[str] = None,
+    ) -> str:
+        """
+        Digest retrieved graph memory takeaways into task-specific guidance.
+        
+        Similar to _digest_discrete_memory but for graph memory results.
+        
+        Args:
+            current_task: The task intent
+            current_image: Current screenshot (base64)
+            takeaways: List of retrieved experience takeaways
+            progress_context: Optional context about what the agent has already done
+                              and what it should focus on next (used during mid-task updates)
+        """
+        if not takeaways:
+            raise ValueError("takeaways cannot be empty")
+        
+        summaries_text = "\n".join(f"- {s}" for s in takeaways)
+        
+        if progress_context:
+            # Mid-task update: acknowledge progress and focus on next steps
+            system = (
+                "You are an expert at analyzing past GUI agent experiences to help with an ONGOING task.\n"
+                "The agent is ALREADY IN PROGRESS - it has completed some steps and now needs guidance for the NEXT phase.\n\n"
+                "Given:\n"
+                "- The overall task goal\n"
+                "- What the agent has already accomplished and what it needs to focus on next\n"
+                "- The current screenshot showing where the agent is NOW\n"
+                "- Retrieved experience takeaways relevant to the NEXT steps\n\n"
+                "Synthesize guidance that helps the agent move forward from its CURRENT position.\n\n"
+                "Output format: ONE concise paragraph (2-3 sentences) that:\n"
+                "1. Acknowledges the current progress (briefly)\n"
+                "2. Provides specific guidance for the NEXT steps based on the new focus\n\n"
+                "IMPORTANT RULES:\n"
+                "- Do NOT suggest actions the agent has already completed (like initial search)\n"
+                "- Focus on what to do NEXT from the current screen state\n"
+                "- Be specific about filters, buttons, or elements to interact with\n"
+                "- Do NOT mention stopping, completing, or finishing the task.\n"
+                "- Do NOT use bullet points. Write as a coherent paragraph."
+            )
+            user_text = (
+                f"Overall Task: {current_task}\n\n"
+                f"Current Progress & Next Focus:\n{progress_context}\n\n"
+                f"Retrieved Experience Takeaways (for next steps):\n{summaries_text}"
+            )
+        else:
+            # Initial stage: starting from scratch
+            system = (
+                "You are an expert at analyzing past GUI agent experiences to help with a new task.\n"
+                "Given the current task, current screenshot, and retrieved experience takeaways,\n"
+                "synthesize them into focused, actionable guidance.\n\n"
+                "Output format: ONE concise paragraph (2-3 sentences) that answers:\n"
+                "1. Which strategies from past experiences are MOST relevant to this specific task?\n"
+                "2. What key actions or filters should be prioritized?\n\n"
+                "IMPORTANT RULES:\n"
+                "- Focus ONLY on navigation/search strategies, NOT on when to stop.\n"
+                "- Do NOT mention stopping, completing, or finishing the task.\n"
+                "- Do NOT give instructions about providing answers or explanations.\n"
+                "- Be specific to the current task. Do NOT just repeat the summaries.\n"
+                "- Do NOT use bullet points. Write as a coherent paragraph."
+            )
+            user_text = f"Current Task: {current_task}\n\nRetrieved Experience Takeaways:\n{summaries_text}"
+        
+        if current_image is None:
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_text},
+            ]
+        else:
+            if not isinstance(current_image, str):
+                raise ValueError("current_image must be a string when provided")
+            # Handle both raw base64 and data URL formats
+            if current_image.startswith("data:image"):
+                image_url = current_image
+            else:
+                image_url = f"data:image/png;base64,{current_image}"
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                ]},
+            ]
+        
+        self.logger.info("[GraphMemory] Digesting takeaways into task-specific guidance...")
+        resp, _, _ = self.tool_llm.chat(messages=messages, stream=False, temperature=0.0, max_tokens=256)
+        
+        if not hasattr(resp, "content"):
+            raise ValueError("LLM response missing content")
+        
+        guidance = resp.content.strip()
+        if not guidance:
+            raise ValueError("Empty guidance returned by VLM")
+        
+        self.logger.info(f"[GraphMemory] Digested guidance ({len(guidance.split())} words): {guidance}")
+        return guidance
+
+    def _check_memory_update_needed(
+        self,
+        intent: str,
+        last_action: str,
+        before_image: str,
+        after_image: str,
+    ) -> Tuple[bool, str, Optional[str]]:
+        """
+        VLM checkpoint to decide if memory update is needed.
+        
+        Compares the current raw takeaways against the before/after screenshots
+        to determine if the retrieved memories are still relevant.
+        
+        Args:
+            intent: Current task intent
+            last_action: The action just executed
+            before_image: Screenshot before the action (base64)
+            after_image: Screenshot after the action (base64)
+        
+        Returns:
+            Tuple of (update_needed, reason, new_focus or None)
+        """
+        # Limit max updates per task to prevent memory drift
+        max_updates = getattr(self.args, 'max_memory_updates', 3)
+        if self.memory_update_count >= max_updates:
+            self.logger.info(f"[DynamicMemory] Skipping checkpoint: reached max updates ({max_updates})")
+            return False, f"Reached max updates limit ({max_updates})", None
+        
+        if self.current_raw_takeaways is None or not self.current_raw_takeaways:
+            self.logger.warning("[DynamicMemory] No raw takeaways available for checkpoint")
+            return False, "No takeaways to check", None
+        
+        # Format raw takeaways with tags for VLM input
+        takeaways_lines = []
+        for i, traj in enumerate(self.current_raw_takeaways):
+            tag_str = ", ".join(sorted(list(traj.tags)[:5]))
+            takeaways_lines.append(f"[{i+1}] {traj.takeaway} | tags: {tag_str}")
+        raw_takeaways_text = "\n".join(takeaways_lines)
+        
+        # Memory checkpoint prompt - let VLM decide conservatively
+        # Key insight: Distinguish OPERATIONAL ERRORS from MEMORY RELEVANCE issues
+        system_prompt = """You are evaluating whether the retrieved experience memories are still relevant for the task.
+
+KEY PRINCIPLES:
+1. Memories provide NAVIGATION STRATEGIES (how to search, filter, click, scroll, etc.), NOT answers.
+2. Be VERY CONSERVATIVE - default to keeping current memories.
+3. CRITICAL: Distinguish between OPERATIONAL ERRORS vs MEMORY RELEVANCE:
+
+   OPERATIONAL ERRORS (DO NOT update memory):
+   - Agent landed on wrong page (login page, unrelated website, error page)
+   - Agent is stuck or action failed
+   - Agent made a navigation mistake
+   → These are execution errors, NOT memory problems. The current memories are still valid for when agent gets back on track.
+
+   MEMORY RELEVANCE ISSUE (May update memory):
+   - Task has genuinely progressed to a completely new phase
+   - Agent successfully completed initial steps and now needs different strategies
+   - Current screen shows the task is in a fundamentally different domain than memories cover
+   → Only update if memories are irrelevant to the ACTUAL TASK PROGRESS, not temporary navigation mistakes.
+
+Your job: Decide if memories should be updated, but ONLY for genuine relevance issues, NOT operational errors."""
+
+        user_text = f"""## Task Goal
+{intent}
+
+## Currently Retrieved Experience Takeaways
+{raw_takeaways_text}
+
+## Action Just Taken
+{last_action}
+
+## Your Task
+Look at the BEFORE and AFTER screenshots. Evaluate:
+
+1. Is this an OPERATIONAL ERROR? (wrong page, login page, stuck, action failed)
+   → If YES: Do NOT update memory. The agent just needs to recover, memories are still valid.
+
+2. Is this a genuine TASK PROGRESSION where current memories no longer apply?
+   → If YES: Consider updating memory.
+
+Remember: If agent accidentally went to a wrong page (like a login page or different website), 
+the original memories are STILL RELEVANT for when it gets back to the correct page.
+
+## Output Format
+First write your reasoning, then output a JSON decision block:
+
+### Reasoning:
+<Analyze: Is this an operational error or genuine memory irrelevance?>
+
+### Decision:
+```json
+{{"update_needed": false}}
+```
+
+OR (ONLY if genuine memory irrelevance, NOT operational error):
+
+### Reasoning:
+<Why this is genuine task progression requiring different strategies>
+
+### Decision:
+```json
+{{"update_needed": true, "new_focus": "<what new navigation strategies are needed>"}}
+```"""
+
+        # Build message with before/after images
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": [
+                {"type": "text", "text": user_text},
+                {"type": "text", "text": "BEFORE action:"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{before_image}"}},
+                {"type": "text", "text": "AFTER action:"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{after_image}"}},
+            ]},
+        ]
+        
+        self.logger.info("[DynamicMemory] Running memory checkpoint...")
+        
+        resp, _, _ = self.tool_llm.chat(messages=messages, stream=False, temperature=0.0, max_tokens=500)
+        
+        if not hasattr(resp, "content"):
+            self.logger.warning("[DynamicMemory] VLM response missing content")
+            return False, "VLM response missing content", None
+        
+        response_text = resp.content.strip()
+        self.logger.info(f"[DynamicMemory] Checkpoint response: {response_text}")
+        
+        # Parse JSON response - look for ```json block first, then fallback to raw JSON
+        import re
+        
+        # Try to find ```json block first (aligned with agent CoT format)
+        json_block_match = re.search(r'```json\s*([\s\S]*?)\s*```', response_text)
+        if json_block_match:
+            json_str = json_block_match.group(1).strip()
+        else:
+            # Fallback: try to find raw JSON object
+            json_match = re.search(r'\{[^{}]*\}', response_text, re.DOTALL)
+            if not json_match:
+                self.logger.warning(f"[DynamicMemory] Could not parse JSON from response: {response_text}")
+                return False, "Failed to parse checkpoint response", None
+            json_str = json_match.group()
+        
+        # Fix invalid escape sequences (VLM sometimes outputs \' which is not valid JSON)
+        json_str = json_str.replace("\\'", "'")
+        
+        try:
+            result = json.loads(json_str)
+        except json.JSONDecodeError as e:
+            self.logger.warning(f"[DynamicMemory] JSON parse error: {e}")
+            return False, f"JSON parse error: {e}", None
+        
+        update_needed = result.get("update_needed", False)
+        new_focus = result.get("new_focus") if update_needed else None
+        
+        # Extract reasoning from the response text
+        reasoning_match = re.search(r'### Reasoning:\s*([\s\S]*?)(?=###|```|$)', response_text)
+        reason = reasoning_match.group(1).strip() if reasoning_match else str(result)
+        
+        if update_needed:
+            self.logger.info(f"[DynamicMemory] Update needed! Reason: {reason}...")
+            self.logger.info(f"[DynamicMemory] New focus: {new_focus}")
+        else:
+            self.logger.info(f"[DynamicMemory] No update needed. Reason: {reason}...")
+        
+        return update_needed, reason, new_focus
+
+    def _update_graph_memory(
+        self,
+        intent: str,
+        new_focus: str,
+        current_image: str,
+        reason: str = "",
+    ) -> None:
+        """
+        Re-retrieve from graph memory with new focus and update both discrete and continuous memory.
+        
+        Args:
+            intent: Current task intent
+            new_focus: The new focus/guidance type to retrieve
+            current_image: Current screenshot (base64) for multimodal retrieval
+            reason: The checkpoint reason explaining what's been done and why update is needed
+        """
+        if self.graph_memory_retriever is None:
+            self.logger.warning("[DynamicMemory] Cannot update: graph_memory_retriever is None")
+            return
+        
+        self.memory_update_count += 1
+        self.logger.info(f"[DynamicMemory] Updating memory (update #{self.memory_update_count})")
+        self.logger.info(f"[DynamicMemory] Focus hint (for digestion): {new_focus}")
+        
+        # Use CLEAN intent for retrieval - avoid instruction/error text polluting semantic search
+        # The focus is used as a "soft boost" during digestion, not query modification
+        retrieval_intent = self.clean_intent if self.clean_intent else intent
+        dataset = getattr(self.args, "evaluation_type", "")
+        domain_name = getattr(self.args, "domain", "")
+        query_text = f"{dataset}_{domain_name}: {retrieval_intent}" if dataset and domain_name else retrieval_intent
+        
+        self.logger.info(f"[DynamicMemory] Query (clean intent): {query_text}")
+        
+        # Retrieve with new focus
+        k = getattr(self.args, 'graph_similar_num', 5)
+        results = self.graph_memory_retriever.retrieve(
+            query_embedding=None,
+            query_text=query_text,
+            query_image=current_image,
+            query_tags=None,
+            k=k
+        )
+        
+        if not results:
+            self.logger.warning("[DynamicMemory] No trajectories retrieved with new focus")
+            return
+        
+        self.logger.info(f"[DynamicMemory] Retrieved {len(results)} new trajectories")
+        
+        # Update raw takeaways for next checkpoint
+        self.current_raw_takeaways = results
+        
+        # Log new takeaways
+        for i, traj in enumerate(results):
+            tag_str = ", ".join(sorted(list(traj.tags)[:5]))
+            self.logger.info(f"  [{i+1}] {traj.id}: {traj.takeaway} | tags: {tag_str}")
+        
+        # ================================================================
+        # UPDATE DISCRETE MEMORY (System Prompt)
+        # ================================================================
+        takeaways = [traj.takeaway for traj in results]
+        
+        # Build progress context to inform the VLM about current state
+        # This helps generate guidance appropriate for the CURRENT stage, not from scratch
+        progress_parts = []
+        if reason:
+            progress_parts.append(f"Current situation: {reason}")
+        progress_parts.append(f"Next focus: {new_focus}")
+        progress_context = "\n".join(progress_parts)
+        
+        # Re-digest with new takeaways AND progress context
+        new_guidance = self._digest_graph_memory(
+            current_task=intent,
+            current_image=current_image,
+            takeaways=takeaways,
+            progress_context=progress_context,
+        )
+        
+        # Update the graph memory block
+        self.graph_memory_block = f"[Graph Memory Guidance - Updated at Step {self.current_step}]\n{new_guidance}"
+        
+        # Also update experience_memory to include the new block
+        if self.experience_memory is not None:
+            # Replace old graph memory guidance if present
+            if "[Graph Memory Guidance" in self.experience_memory:
+                import re
+                self.experience_memory = re.sub(
+                    r'\[Graph Memory Guidance[^\]]*\].*?(?=\[|$)',
+                    self.graph_memory_block,
+                    self.experience_memory,
+                    flags=re.DOTALL
+                )
+            else:
+                self.experience_memory = self.experience_memory + "\n\n" + self.graph_memory_block
+        
+        self.logger.info(f"[DynamicMemory] Updated discrete memory (graph_memory_block)")
+        
+        # ================================================================
+        # UPDATE CONTINUOUS MEMORY (Q-Former Embeddings)
+        # ================================================================
+        if getattr(self.args, 'use_continuous_memory', False):
+            # Clear existing continuous memory to force re-extraction
+            self.experience_texts = None
+            self.experience_images = None
+            self.file_id_list = None
+            
+            # Re-extract from new results
+            self._extract_continuous_memory_from_graph(results)
+            
+            self.logger.info(f"[DynamicMemory] Updated continuous memory (experience_texts/images)")
+        
+        self.logger.info(f"[DynamicMemory] Memory update complete (update #{self.memory_update_count})")
 
     def _generate_k_candidate_actions(self, messages: List[Dict], k: int) -> str:
         """Generate k candidate actions by asking LLM to generate multiple actions"""
@@ -456,7 +1492,11 @@ Actions to evaluate:
                 
         #         return (action, meta_data)
         
-        if self.args.use_continuous_memory and self.memory is not None:
+        # Continuous memory (Q-Former) should use whatever experience has been populated,
+        # regardless of whether the legacy discrete-memory retriever is enabled.
+        # - With --use_discrete_memory: experience_* comes from FAISS retrieval.
+        # - With --use_graph_memory:   experience_* comes from graph retrieval.
+        if self.args.use_continuous_memory and (self.experience_texts is not None or self.experience_images is not None):
             responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False, 
                                         experience_texts=self.experience_texts, experience_images=self.experience_images,
                                         file_id_list=self.file_id_list)
@@ -643,6 +1683,11 @@ Actions to evaluate:
         """Prepare messages for the LLM with ReAct context"""
         messages = []
         
+        # Extract and store clean_intent for retrieval (avoid instruction/error pollution)
+        if self.clean_intent is None and meta_data and 'clean_intent' in meta_data:
+            self.clean_intent = meta_data['clean_intent']
+            self.logger.info(f"[DynamicMemory] Stored clean intent: {self.clean_intent[:80]}...")
+        
         # Generate reflection early to inject into system prompt
         history_summary = None
         if meta_data and 'action_history' in meta_data and self.args.use_history:
@@ -673,6 +1718,75 @@ Actions to evaluate:
                 is_stuck = True
         except Exception:
             pass
+
+        # ================================================================
+        # DYNAMIC MEMORY CHECKPOINT
+        # ================================================================
+        # Check if memory update is needed based on before/after screenshots
+        use_dynamic = getattr(self.args, 'use_dynamic_memory_update', False)
+        has_retriever = self.graph_memory_retriever is not None
+        has_takeaways = self.current_raw_takeaways is not None
+        has_trajectory = len(trajectory) >= 2
+        
+        # Early exit if max updates already reached - skip entire checkpoint (saves VLM call)
+        max_updates = getattr(self.args, 'max_memory_updates', 3)
+        if use_dynamic and self.memory_update_count >= max_updates:
+            self.logger.info(f"[DynamicMemory] Skipping checkpoint: already reached max updates ({self.memory_update_count}/{max_updates})")
+            use_dynamic = False  # Disable for this step
+        
+        if use_dynamic:
+            self.logger.info(f"[DynamicMemory] Check conditions: has_retriever={has_retriever}, has_takeaways={has_takeaways}, has_trajectory={has_trajectory}")
+        
+        if use_dynamic and has_retriever and has_takeaways and has_trajectory:
+            
+            try:
+                # Trajectory alternates: [obs, action, obs, action, obs, ...]
+                # We need to find the last TWO observations (not actions)
+                observations = [
+                    entry for entry in trajectory 
+                    if isinstance(entry, dict) and 'observation' in entry
+                ]
+                
+                self.logger.info(f"[DynamicMemory] trajectory length: {len(trajectory)}, observations found: {len(observations)}")
+                
+                before_img = None
+                after_img = None
+                
+                if len(observations) >= 2:
+                    prev_obs = observations[-2]  # Second-to-last observation
+                    curr_obs = observations[-1]  # Last observation
+                    
+                    before_img = prev_obs['observation'].get('image')
+                    after_img = curr_obs['observation'].get('image')
+                    
+                    self.logger.info(f"[DynamicMemory] before_img exists: {before_img is not None}, after_img exists: {after_img is not None}")
+                else:
+                    self.logger.info(f"[DynamicMemory] Not enough observations yet ({len(observations)} < 2)")
+                
+                # Get last action from history
+                last_action = ''
+                if meta_data and 'action_history' in meta_data:
+                    ah = meta_data['action_history']
+                    if isinstance(ah, list) and len(ah) > 0:
+                        last_action = ah[-1]
+                
+                if before_img and after_img:
+                    update_needed, reason, new_focus = self._check_memory_update_needed(
+                        intent=intent,
+                        last_action=last_action,
+                        before_image=before_img,
+                        after_image=after_img,
+                    )
+                    
+                    if update_needed and new_focus:
+                        self._update_graph_memory(intent, new_focus, after_img, reason)
+                        self.logger.info("[DynamicMemory] Memory updated, will use new guidance in this step")
+                else:
+                    self.logger.warning(f"[DynamicMemory] Skipping checkpoint: before_img={before_img is not None}, after_img={after_img is not None}")
+            except Exception as e:
+                self.logger.warning(f"[DynamicMemory] Checkpoint failed: {e}")
+                import traceback
+                self.logger.warning(f"[DynamicMemory] Traceback: {traceback.format_exc()}")
 
         # Add system message; always include reflection if available, but only include stuck status/constraint when stuck
         messages.append({
@@ -994,10 +2108,11 @@ Actions to evaluate:
                         reasoning=func_args.get('reasoning', '')
                     )
                 elif func_name == 'stop':
-                    answer = func_args.get('answer', 'Task completed')
+                    # Check for 'answer', 'reason', or 'reasoning' fields
+                    answer = func_args.get('answer') or func_args.get('reason') or func_args.get('reasoning') or 'Task completed'
                     self.logger.info(f"Agent answer: {answer}")
                     return create_stop_action(
-                        answer=func_args.get('answer', 'Task completed'),
+                        answer=answer,
                         reasoning=func_args.get('reasoning', '')
                     )
                 elif func_name == 'content_analyzer':
@@ -1370,8 +2485,10 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
             elif action_type == 'go_back':
                 return create_go_back_action()
             elif action_type == 'stop':
+                # Check for 'answer', 'reason', or 'reasoning' fields
+                answer = action_data.get('answer') or action_data.get('reason') or action_data.get('reasoning') or 'Task completed'
                 return create_stop_action(
-                    answer=action_data.get('answer', 'Task completed'),
+                    answer=answer,
                     reasoning=reasoning
                 )
             elif action_type == 'map_search':
@@ -1514,8 +2631,18 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
     def reset(self, test_config_file: str) -> None:
         """Reset the agent for a new task"""
         self.logger.info(f"Resetting agent for config file: {test_config_file}")
-        # Clear any internal state if needed
-        pass
+        # Clear per-task memory state so retrieval/summaries refresh each task.
+        self.experience_memory = None
+        self.experience_texts = None
+        self.experience_images = None
+        self.file_id_list = None
+        self.last_hybrid_exemplars = None
+        self.graph_memory_block = None  # Clear graph memory block for new task
+        
+        # Reset dynamic memory update state
+        self.current_raw_takeaways = None
+        self.memory_update_count = 0
+        self.clean_intent = None
 
 
 def construct_agent(args: argparse.Namespace) -> FunctionCallAgent:

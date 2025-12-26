@@ -67,6 +67,12 @@ def config() -> argparse.Namespace:
     # Language model configuration
     parser.add_argument("--provider", type=str, default="custom")
     parser.add_argument("--model", type=str, default="qwen2.5-vl")
+    parser.add_argument(
+        "--checkpoint_path",
+        type=str,
+        default=None,
+        help="Optional HF repo id or local path for the continuous-memory (QFormer) model checkpoint.",
+    )
     parser.add_argument("--grounding_model_name", type=str, default="ui-ins-7b", help="Model name for grounding (default: ui-ins-7b)")
     parser.add_argument("--tool_model_name", type=str, default="qwen2.5-vl", help="Model name for tool LLM (default: qwen2.5-vl)")
     parser.add_argument("--loaded_tokenizer", default=None)
@@ -87,9 +93,32 @@ def config() -> argparse.Namespace:
     )
     parser.add_argument("--max_tokens", type=int, default=500)
     parser.add_argument("--stop_token", type=str, default=None)
-    parser.add_argument("--use_memory", type=bool, default=False)
     parser.add_argument("--use_history", type=bool, default=False)
     parser.add_argument("--use_continuous_memory", type=bool, default=False)
+    parser.add_argument(
+        "--use_discrete_memory",
+        type=bool,
+        default=False,
+        help="If True, retrieve similar trajectories, summarize them with a VLM, and inject the summaries into the system prompt.",
+    )
+    parser.add_argument(
+        "--discrete_memory_cache_path",
+        type=str,
+        default="data/test_hybrid/trajectory_summaries.json",
+        help="JSON cache file for discrete memory summaries (keyed by retrieved file_id).",
+    )
+    parser.add_argument(
+        "--discrete_memory_max_actions",
+        type=int,
+        default=8,
+        help="Max number of actions to show the summarizer per trajectory.",
+    )
+    parser.add_argument(
+        "--discrete_memory_use_checkpoint",
+        type=bool,
+        default=False,
+        help="If True, use the fine-tuned checkpoint model (main LLM) for discrete memory summarization/digestion instead of tool_llm.",
+    )
     # Action Scaling Suggestion configuration
     parser.add_argument("--experience_action_suggestions", type=bool, default=False)
     parser.add_argument("--trajectory_dir", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/webvoyager_memory')
@@ -99,7 +128,7 @@ def config() -> argparse.Namespace:
     parser.add_argument("--concept_memory_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/memory.json')
     # Implicit World Model configuration
     parser.add_argument("--use_implicit_world_model", type=bool, default=False)
-    parser.add_argument("--faiss_index_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/memory_index/multimodal_3284')
+    parser.add_argument("--faiss_index_path", type=str, default=None)
     parser.add_argument("--similar_num", type=int, default=10)
     parser.add_argument("--bank_size", type=int, default=None)
     parser.add_argument(
@@ -141,8 +170,8 @@ def config() -> argparse.Namespace:
                         help="Enable collection of training data (prompts and responses)")
     parser.add_argument("--training_data_dir", type=str, default="training_data",
                         help="Directory to save training data files")
-    parser.add_argument("--memory_data_dir", type=str, default="/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/expand_memory_organized",
-                        help="Directory to save training data files")
+    parser.add_argument("--memory_data_dir", type=str, nargs='+', default=["data/trajectories"],
+                        help="One or more directories containing trajectory files for memory retrieval")
     # Subtask decomposition configuration
     parser.add_argument("--subtask", action='store_true', default=False, 
                        help="Enable subtask decomposition for complex task breakdown")
@@ -172,6 +201,24 @@ def config() -> argparse.Namespace:
                        help="Directory for hybrid memory index")
     parser.add_argument("--hybrid_k", type=int, default=3,
                        help="Top-K phase exemplars to retrieve")
+    
+    # Graph Memory configuration
+    parser.add_argument("--use_graph_memory", type=bool, default=False,
+                       help="Enable graph memory (FAISS + graph expansion for diversity)")
+    parser.add_argument("--graph_memory_index_path", type=str, default=None,
+                       help="Path to saved graph index (base path without extension)")
+    parser.add_argument("--graph_tag_cache_path", type=str, default="graph_memory_cache/tags.json",
+                       help="Path to cache extracted tags")
+    parser.add_argument("--graph_expand_hops", type=int, default=1,
+                       help="Number of hops to expand in graph traversal")
+    parser.add_argument("--graph_diversity_weight", type=float, default=0.3,
+                       help="Weight for diversity vs similarity (0-1)")
+    parser.add_argument("--graph_similar_num", type=int, default=5,
+                       help="Number of trajectories to retrieve with graph memory")
+    parser.add_argument("--use_dynamic_memory_update", type=bool, default=False,
+                       help="Enable dynamic memory update (VLM checkpoint after each action)")
+    parser.add_argument("--max_memory_updates", type=int, default=3,
+                       help="Maximum number of memory updates per task (default: 3)")
     
     args = parser.parse_args()
     args.instruction_path = 'agent/prompts/jsons/p_cot_ground_actree_2s.json'
