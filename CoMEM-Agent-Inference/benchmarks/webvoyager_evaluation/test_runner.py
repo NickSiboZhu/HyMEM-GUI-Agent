@@ -98,7 +98,19 @@ class TestRunner:
             _c = json.load(f)
             intent = _c["intent"]    
             task_id = _c["task_id"]
+            if "site" in _c:
             site = _c["site"]
+            elif "sites" in _c:
+                sites = _c["sites"]
+                if not isinstance(sites, list):
+                    raise TypeError(f"Expected 'sites' to be a list, got {type(sites)}")
+                if len(sites) != 1:
+                    raise ValueError(f"Expected 'sites' to have length 1, got {len(sites)}: {sites}")
+                if not isinstance(sites[0], str):
+                    raise TypeError(f"Expected 'sites[0]' to be a str, got {type(sites[0])}")
+                site = sites[0]
+            else:
+                raise KeyError("Config must contain either 'site' (webvoyager) or 'sites' (mind2web).")
         
         episode_id = f"{site}_{task_id}"
 

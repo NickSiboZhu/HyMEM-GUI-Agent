@@ -1104,7 +1104,7 @@ Available tools:
         last_action: str,
         before_image: str,
         after_image: str,
-    ) -> Tuple[bool, str, Optional[str]]:
+    ) -> Tuple[bool, str, Optional[str], Optional[List[int]]]:
         """
         VLM checkpoint to decide if memory update is needed.
         
@@ -1118,17 +1118,18 @@ Available tools:
             after_image: Screenshot after the action (base64)
         
         Returns:
-            Tuple of (update_needed, reason, new_focus or None)
+            Tuple of (update_needed, reason, new_focus or None, preserved_indices or None)
+            preserved_indices: 1-indexed list of takeaway indices to preserve when updating
         """
         # Limit max updates per task to prevent memory drift
         max_updates = getattr(self.args, 'max_memory_updates', 3)
         if self.memory_update_count >= max_updates:
             self.logger.info(f"[DynamicMemory] Skipping checkpoint: reached max updates ({max_updates})")
-            return False, f"Reached max updates limit ({max_updates})", None
+            return False, f"Reached max updates limit ({max_updates})", None, None
         
         if self.current_raw_takeaways is None or not self.current_raw_takeaways:
             self.logger.warning("[DynamicMemory] No raw takeaways available for checkpoint")
-            return False, "No takeaways to check", None
+            return False, "No takeaways to check", None, None
         
         # Format raw takeaways with tags for VLM input
         takeaways_lines = []
@@ -1158,12 +1159,19 @@ KEY PRINCIPLES:
    - Current screen shows the task is in a fundamentally different domain than memories cover
    → Only update if memories are irrelevant to the ACTUAL TASK PROGRESS, not temporary navigation mistakes.
 
-Your job: Decide if memories should be updated, but ONLY for genuine relevance issues, NOT operational errors."""
+4. PRESERVE USEFUL MEMORIES: When updating, some existing takeaways may still be valuable:
+   - General domain knowledge that applies across task phases
+   - Strategies that might be needed again later (e.g., navigation, filtering)
+   - Takeaways that provide complementary information to new phase requirements
 
+Your job: Decide if memories should be updated, but ONLY for genuine relevance issues, NOT operational errors.
+When updating, also identify which existing takeaways should be PRESERVED and combined with new retrieval."""
+
+        num_takeaways = len(self.current_raw_takeaways)
         user_text = f"""## Task Goal
 {intent}
 
-## Currently Retrieved Experience Takeaways
+## Currently Retrieved Experience Takeaways ({num_takeaways} total)
 {raw_takeaways_text}
 
 ## Action Just Taken
@@ -1176,7 +1184,7 @@ Look at the BEFORE and AFTER screenshots. Evaluate:
    → If YES: Do NOT update memory. The agent just needs to recover, memories are still valid.
 
 2. Is this a genuine TASK PROGRESSION where current memories no longer apply?
-   → If YES: Consider updating memory.
+   → If YES: Consider updating memory, but also identify which existing takeaways to PRESERVE.
 
 Remember: If agent accidentally went to a wrong page (like a login page or different website), 
 the original memories are STILL RELEVANT for when it gets back to the correct page.
@@ -1196,11 +1204,15 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
 
 ### Reasoning:
 <Why this is genuine task progression requiring different strategies>
+<Which existing takeaways (by number) should be preserved and why>
 
 ### Decision:
 ```json
-{{"update_needed": true, "new_focus": "<what new navigation strategies are needed>"}}
-```"""
+{{"update_needed": true, "new_focus": "<what new navigation strategies are needed>", "preserve": [<list of takeaway numbers to keep, e.g., 1, 3, 5>]}}
+```
+
+IMPORTANT: "preserve" must only contain numbers from 1 to {num_takeaways} (the takeaways listed above).
+These preserved takeaways will be combined with newly retrieved memories. Use empty list [] if none should be kept."""
 
         # Build message with before/after images
         messages = [
@@ -1247,10 +1259,19 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
             result = json.loads(json_str)
         except json.JSONDecodeError as e:
             self.logger.warning(f"[DynamicMemory] JSON parse error: {e}")
-            return False, f"JSON parse error: {e}", None
+            return False, f"JSON parse error: {e}", None, None
         
         update_needed = result.get("update_needed", False)
         new_focus = result.get("new_focus") if update_needed else None
+        preserved_indices = result.get("preserve", []) if update_needed else None
+        
+        # Validate preserved_indices: should be list of integers
+        if preserved_indices is not None:
+            try:
+                preserved_indices = [int(idx) for idx in preserved_indices]
+            except (TypeError, ValueError):
+                self.logger.warning(f"[DynamicMemory] Invalid preserve format: {preserved_indices}, ignoring")
+                preserved_indices = []
         
         # Extract reasoning from the response text
         reasoning_match = re.search(r'### Reasoning:\s*([\s\S]*?)(?=###|```|$)', response_text)
@@ -1259,10 +1280,12 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         if update_needed:
             self.logger.info(f"[DynamicMemory] Update needed! Reason: {reason}...")
             self.logger.info(f"[DynamicMemory] New focus: {new_focus}")
+            if preserved_indices:
+                self.logger.info(f"[DynamicMemory] Preserving takeaways: {preserved_indices}")
         else:
             self.logger.info(f"[DynamicMemory] No update needed. Reason: {reason}...")
         
-        return update_needed, reason, new_focus
+        return update_needed, reason, new_focus, preserved_indices
 
     def _update_graph_memory(
         self,
@@ -1270,15 +1293,19 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         new_focus: str,
         current_image: str,
         reason: str = "",
+        preserved_indices: Optional[List[int]] = None,
     ) -> None:
         """
         Re-retrieve from graph memory with new focus and update both discrete and continuous memory.
+        
+        Supports SELECTIVE PRESERVATION: keeps useful old takeaways and combines with new ones.
         
         Args:
             intent: Current task intent
             new_focus: The new focus/guidance type to retrieve
             current_image: Current screenshot (base64) for multimodal retrieval
             reason: The checkpoint reason explaining what's been done and why update is needed
+            preserved_indices: 1-indexed list of old takeaway indices to preserve (from VLM decision)
         """
         if self.graph_memory_retriever is None:
             self.logger.warning("[DynamicMemory] Cannot update: graph_memory_retriever is None")
@@ -1288,6 +1315,27 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         self.logger.info(f"[DynamicMemory] Updating memory (update #{self.memory_update_count})")
         self.logger.info(f"[DynamicMemory] Focus hint (for digestion): {new_focus}")
         
+        # ================================================================
+        # STEP 1: Extract preserved trajectories from old memories
+        # ================================================================
+        preserved_trajectories = []
+        if preserved_indices and self.current_raw_takeaways:
+            for idx in preserved_indices:
+                # Convert 1-indexed (from VLM output) to 0-indexed
+                zero_idx = idx - 1
+                if 0 <= zero_idx < len(self.current_raw_takeaways):
+                    preserved_trajectories.append(self.current_raw_takeaways[zero_idx])
+                else:
+                    self.logger.warning(f"[DynamicMemory] Invalid preserve index {idx}, skipping")
+            
+            if preserved_trajectories:
+                self.logger.info(f"[DynamicMemory] Preserving {len(preserved_trajectories)} old trajectories:")
+                for i, traj in enumerate(preserved_trajectories):
+                    self.logger.info(f"  [preserved-{i+1}] {traj.id}: {traj.takeaway[:80]}...")
+        
+        # ================================================================
+        # STEP 2: Retrieve new trajectories
+        # ================================================================
         # Use CLEAN intent for retrieval - avoid instruction/error text polluting semantic search
         # The focus is used as a "soft boost" during digestion, not query modification
         retrieval_intent = self.clean_intent if self.clean_intent else intent
@@ -1297,9 +1345,9 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         
         self.logger.info(f"[DynamicMemory] Query (clean intent): {query_text}")
         
-        # Retrieve with new focus
+        # Retrieve k new trajectories
         k = getattr(self.args, 'graph_similar_num', 5)
-        results = self.graph_memory_retriever.retrieve(
+        new_results = self.graph_memory_retriever.retrieve(
             query_embedding=None,
             query_text=query_text,
             query_image=current_image,
@@ -1307,24 +1355,43 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
             k=k
         )
         
-        if not results:
-            self.logger.warning("[DynamicMemory] No trajectories retrieved with new focus")
-            return
+        if not new_results:
+            self.logger.warning("[DynamicMemory] No new trajectories retrieved")
+            # If we have preserved ones, still use them
+            if preserved_trajectories:
+                new_results = []
+            else:
+                return
         
-        self.logger.info(f"[DynamicMemory] Retrieved {len(results)} new trajectories")
-        
-        # Update raw takeaways for next checkpoint
-        self.current_raw_takeaways = results
+        self.logger.info(f"[DynamicMemory] Retrieved {len(new_results)} new trajectories")
         
         # Log new takeaways
-        for i, traj in enumerate(results):
+        for i, traj in enumerate(new_results):
             tag_str = ", ".join(sorted(list(traj.tags)[:5]))
-            self.logger.info(f"  [{i+1}] {traj.id}: {traj.takeaway} | tags: {tag_str}")
+            self.logger.info(f"  [new-{i+1}] {traj.id}: {traj.takeaway} | tags: {tag_str}")
+        
+        # ================================================================
+        # STEP 3: Combine preserved + new (deduplicate by ID)
+        # ================================================================
+        preserved_ids = {traj.id for traj in preserved_trajectories}
+        
+        # Filter out duplicates from new results
+        deduplicated_new = [traj for traj in new_results if traj.id not in preserved_ids]
+        if len(deduplicated_new) < len(new_results):
+            self.logger.info(f"[DynamicMemory] Removed {len(new_results) - len(deduplicated_new)} duplicate(s) from new results")
+        
+        # Combine: preserved first (they have proven value), then new
+        combined_results = preserved_trajectories + deduplicated_new
+        self.logger.info(f"[DynamicMemory] Combined memory: {len(preserved_trajectories)} preserved + {len(deduplicated_new)} new = {len(combined_results)} total")
+        
+        # Update raw takeaways for next checkpoint
+        self.current_raw_takeaways = combined_results
         
         # ================================================================
         # UPDATE DISCRETE MEMORY (System Prompt)
         # ================================================================
-        takeaways = [traj.takeaway for traj in results]
+        # Use ALL combined takeaways (preserved + new) for digestion
+        takeaways = [traj.takeaway for traj in combined_results]
         
         # Build progress context to inform the VLM about current state
         # This helps generate guidance appropriate for the CURRENT stage, not from scratch
@@ -1332,9 +1399,11 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         if reason:
             progress_parts.append(f"Current situation: {reason}")
         progress_parts.append(f"Next focus: {new_focus}")
+        if preserved_trajectories:
+            progress_parts.append(f"Note: {len(preserved_trajectories)} preserved memories from previous phase are included.")
         progress_context = "\n".join(progress_parts)
         
-        # Re-digest with new takeaways AND progress context
+        # Re-digest with combined takeaways AND progress context
         new_guidance = self._digest_graph_memory(
             current_task=intent,
             current_image=current_image,
@@ -1343,7 +1412,8 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
         )
         
         # Update the graph memory block
-        self.graph_memory_block = f"[Graph Memory Guidance - Updated at Step {self.current_step}]\n{new_guidance}"
+        preserved_note = f" ({len(preserved_trajectories)} preserved)" if preserved_trajectories else ""
+        self.graph_memory_block = f"[Graph Memory Guidance - Updated at Step {self.current_step}{preserved_note}]\n{new_guidance}"
         
         # Also update experience_memory to include the new block
         if self.experience_memory is not None:
@@ -1370,10 +1440,11 @@ OR (ONLY if genuine memory irrelevance, NOT operational error):
             self.experience_images = None
             self.file_id_list = None
             
-            # Re-extract from new results
-            self._extract_continuous_memory_from_graph(results)
+            # Re-extract from ALL combined trajectories (preserved + new)
+            # This ensures Q-Former gets the same unified memory as discrete digestion
+            self._extract_continuous_memory_from_graph(combined_results)
             
-            self.logger.info(f"[DynamicMemory] Updated continuous memory (experience_texts/images)")
+            self.logger.info(f"[DynamicMemory] Updated continuous memory: {len(combined_results)} trajectories (experience_texts/images)")
         
         self.logger.info(f"[DynamicMemory] Memory update complete (update #{self.memory_update_count})")
 
@@ -1771,7 +1842,7 @@ Actions to evaluate:
                         last_action = ah[-1]
                 
                 if before_img and after_img:
-                    update_needed, reason, new_focus = self._check_memory_update_needed(
+                    update_needed, reason, new_focus, preserved_indices = self._check_memory_update_needed(
                         intent=intent,
                         last_action=last_action,
                         before_image=before_img,
@@ -1779,7 +1850,13 @@ Actions to evaluate:
                     )
                     
                     if update_needed and new_focus:
-                        self._update_graph_memory(intent, new_focus, after_img, reason)
+                        self._update_graph_memory(
+                            intent=intent,
+                            new_focus=new_focus,
+                            current_image=after_img,
+                            reason=reason,
+                            preserved_indices=preserved_indices,
+                        )
                         self.logger.info("[DynamicMemory] Memory updated, will use new guidance in this step")
                 else:
                     self.logger.warning(f"[DynamicMemory] Skipping checkpoint: before_img={before_img is not None}, after_img={after_img is not None}")

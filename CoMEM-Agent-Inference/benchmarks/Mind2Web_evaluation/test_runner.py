@@ -96,9 +96,12 @@ class TestRunner:
         state_info: StateInfo = {"observation": obs, "info": info, "current_url": current_url}
         trajectory.append(state_info)
         print("CURRENT: ", current_url)
-        if 'about:blank' in current_url or info["is_blocked"]:
-            self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
-            return
+        # NOTE: Debug-only: disable early exit on initial navigation blocking.
+        # If enabled, the runner skips tasks when the browser lands on about:blank
+        # or when the page-parser content check flags the site as blocked.
+        # if 'about:blank' in current_url or info["is_blocked"]:
+        #     self.logger.info(f"[Result] (Cannot navigate to {_c['start_url']}) {config_file}")
+        #     return
         
         meta_data = {"action_history": [],
                      "response_history": []}

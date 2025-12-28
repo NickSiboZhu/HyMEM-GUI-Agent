@@ -57,11 +57,13 @@ def main():
         logger.info(f"Total {len(test_file_list)} tasks to process")
         run_tests_webvoyager(args, agent, test_file_list)
     elif args.evaluation_type == "mind2web":
-        test_file_list = glob.glob(os.path.join(f"Mind2Web/evaluation_data/{args.domain}", "**", "*.json"), recursive=True)
+        test_file_list = glob.glob(os.path.join(f"data/benchmarks/mind2web/{args.domain}", "**", "*.json"), recursive=True)
         if not args.debug:
-            test_file_list = get_unfinished(test_file_list, args.result_dir, 'Mind2Web/evaluation_data')
+            test_file_list = get_unfinished(test_file_list, args.result_dir, 'data/benchmarks/mind2web')
         logger.info(f"Total {len(test_file_list)} tasks to process")
-        run_tests_mind2web(args, agent, test_file_list)
+        # Use the WebVoyager runner for Mind2Web tasks (shared pipeline).
+        # Mind2Web configs are supported by the WebVoyager runner via `sites` -> `site` mapping.
+        run_tests_webvoyager(args, agent, test_file_list)
     elif args.evaluation_type == "expand_memory":
         test_file_list = create_test_file_list_expand_memory(args.domain, args.test_start_idx, args.test_end_idx)
         if not args.debug:

@@ -58,11 +58,8 @@ class ChunkRunner:
         if self.args.evaluation_type == "mmina":
             test_runner = MMInATestRunner(self.args, agent_per_chunk)
             result = test_runner.run(chunk)
-        elif self.args.evaluation_type in ["webvoyager", "expand_memory"]:
+        elif self.args.evaluation_type in ["webvoyager", "expand_memory", "mind2web"]:
             test_runner = WebVoyagerTestRunner(self.args, agent_per_chunk)
-            result = test_runner.run(chunk)
-        elif self.args.evaluation_type == "mind2web":
-            test_runner = Mind2WebTestRunner(self.args, agent_per_chunk)
             result = test_runner.run(chunk)
         else:
             raise ValueError(f"Unsupported evaluation type for chunking: {self.args.evaluation_type}")
@@ -88,9 +85,9 @@ class ChunkRunner:
                 test_file_list = get_unfinished(test_file_list, self.args.result_dir, 'webvoyager_evaluation')
             return test_file_list
         elif self.args.evaluation_type == "mind2web":
-            test_file_list = glob.glob(os.path.join(f"Mind2Web/evaluation_data/{domain}", "**", "*.json"), recursive=True)
+            test_file_list = glob.glob(os.path.join(f"data/benchmarks/mind2web/{domain}", "**", "*.json"), recursive=True)
             if not self.args.debug:
-                test_file_list = get_unfinished(test_file_list, self.args.result_dir, 'Mind2Web/evaluation_data')
+                test_file_list = get_unfinished(test_file_list, self.args.result_dir, 'data/benchmarks/mind2web')
             return test_file_list
         elif self.args.evaluation_type == "expand_memory":
             test_file_list = create_test_file_list_expand_memory(domain, self.args.test_start_idx, self.args.test_end_idx)
