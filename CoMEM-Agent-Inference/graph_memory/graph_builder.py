@@ -893,10 +893,11 @@ OUTPUT (JSON only, no markdown):
         
         traj_id = trajectory.id
         
-        # Skip if already exists
-        if traj_id in self.trajectories:
-            logger.debug(f"[GraphBuilder] Trajectory {traj_id} already exists, skipping")
-            return "skipped:exists"
+        # NOTE: Removed ID-based skip for global evolving
+        # VLM should always decide whether to add/update/replace/skip
+        # if traj_id in self.trajectories:
+        #     logger.debug(f"[GraphBuilder] Trajectory {traj_id} already exists, skipping")
+        #     return "skipped:exists"
         
         # Compute embedding if not present
         if trajectory.embedding is None and self.embedding_model is not None:

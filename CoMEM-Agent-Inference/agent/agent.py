@@ -200,8 +200,8 @@ class FunctionCallAgent:
                 tag_cache_path = getattr(self.args, 'graph_tag_cache_path', 'graph_memory_cache/tags.json')
                 tag_extractor = TagExtractor(llm=self.tool_llm, cache_path=tag_cache_path)
                 
-                # Initialize graph builder
-                self.graph_memory = GraphBuilder(tag_extractor=tag_extractor)
+                # Initialize graph builder with LLM for VLM-based deduplication
+                self.graph_memory = GraphBuilder(tag_extractor=tag_extractor, llm=self.tool_llm)
                 
                 # Load existing graph if path provided
                 graph_index_path = getattr(self.args, 'graph_memory_index_path', None)
@@ -217,10 +217,12 @@ class FunctionCallAgent:
                 
                 # Initialize retriever
                 expand_hops = getattr(self.args, 'graph_expand_hops', 1)
+                initial_seeds = getattr(self.args, 'graph_initial_seeds', None)
                 self.graph_memory_retriever = GraphMemoryRetriever(
                     graph_builder=self.graph_memory,
                     embedding_model=embedding_model,
-                    expand_hops=expand_hops
+                    expand_hops=expand_hops,
+                    initial_seeds=initial_seeds
                 )
                 
                 self.logger.info(f"[GraphMemory] Initialized with {len(self.graph_memory)} trajectories")
@@ -2704,6 +2706,244 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
         except Exception as e:
             self.logger.warning(f"Error generating page description: {e}")
             return "Current page state - analyze this and decide what to do next"
+    
+    # =========================================================================
+    # Self-Evolving Graph Memory Methods
+    # =========================================================================
+    
+    def _generate_takeaway_for_graph(
+        self,
+        task: str,
+        actions_text: str,
+        image_b64: str = None,
+    ) -> str:
+        """
+        Generate a takeaway summary for a successful trajectory.
+        
+        Args:
+            task: The task description
+            actions_text: Formatted actions text
+            image_b64: First screenshot (base64)
+            
+        Returns:
+            Takeaway string starting with "takeaway:"
+        """
+        system = (
+            "You extract actionable heuristics from SUCCESSFUL GUI agent trajectories.\n"
+            "Return EXACTLY 1 sentence starting with 'takeaway:' in this format:\n"
+            "takeaway: <ONE concise actionable heuristic>\n"
+            "Constraints:\n"
+            "- Focus on WHAT strategy worked (not what the agent did).\n"
+            "- Must start with 'takeaway:' (exact substring).\n"
+            "- Keep it under 20 words.\n"
+            "- No quotes, no bullet points, no step-by-step narration."
+        )
+        user_text = f"Task: {task}\nActions:\n{actions_text}"
+        
+        if image_b64:
+            # Handle both raw base64 and data URL formats
+            if not image_b64.startswith("data:image"):
+                image_b64 = f"data:image/png;base64,{image_b64}"
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_b64}},
+                ]},
+            ]
+        else:
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_text},
+            ]
+        
+        resp, _, _ = self.tool_llm.chat(messages=messages, stream=False, temperature=0.0, max_tokens=128)
+        summary = resp.content.strip()
+        
+        # Ensure it starts with "takeaway:"
+        if not summary.lower().startswith("takeaway:"):
+            summary = f"takeaway: {summary}"
+        
+        self.logger.info(f"[SelfEvolve] Generated takeaway: {summary}")
+        return summary
+    
+    def _add_successful_trajectory_to_graph(
+        self,
+        trajectory_file: str,
+        task_description: str,
+        domain: str,
+    ) -> bool:
+        """
+        Add a successful trajectory to the live graph memory for self-evolving.
+        
+        Called after task success to enable online learning.
+        
+        Args:
+            trajectory_file: Path to saved trajectory JSONL
+            task_description: The task intent
+            domain: The evaluation domain (e.g., "Amazon")
+        
+        Returns:
+            True if successfully added, False otherwise
+        """
+        if self.graph_memory is None or self.graph_memory_retriever is None:
+            self.logger.warning("[SelfEvolve] Graph memory not initialized, skipping")
+            return False
+        
+        try:
+            from graph_memory import TaggedTrajectory
+            from memory.help_functions import CLIPMultimodalSimilarity
+            import re
+            
+            # Load the saved trajectory
+            with open(trajectory_file, 'r') as f:
+                traj_data = json.load(f)
+            
+            rounds = traj_data.get('rounds', [])
+            if len(rounds) < 1:
+                self.logger.info("[SelfEvolve] Empty trajectory, skipping")
+                return False
+            
+            # Extract actions and images from rounds
+            actions = []
+            images = []
+            
+            def parse_action_from_response(response: str):
+                """Parse action JSON from response string."""
+                if not isinstance(response, str):
+                    return None
+                
+                # Try ```json block
+                if "```json" in response:
+                    match = re.search(r'```json\s*([\s\S]*?)\s*```', response)
+                    if match:
+                        try:
+                            return json.loads(match.group(1))
+                        except json.JSONDecodeError:
+                            pass
+                # Try Action: prefix
+                match = re.search(r'Action:\s*(\{.*\})', response)
+                if match:
+                    try:
+                        return json.loads(match.group(1))
+                    except json.JSONDecodeError:
+                        pass
+                # Try direct JSON
+                try:
+                    obj = json.loads(response)
+                    if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
+                        return obj
+                except json.JSONDecodeError:
+                    pass
+                return None
+            
+            for r in rounds:
+                response = r.get('response', '')
+                if isinstance(response, list):
+                    response = response[0] if response else ''
+                if isinstance(response, dict) and 'content' in response:
+                    response = response['content']
+                
+                action = parse_action_from_response(response)
+                
+                # Extract image from messages
+                image = None
+                for msg in r.get('messages', []):
+                    if isinstance(msg.get('content'), list):
+                        for item in msg['content']:
+                            if item.get('type') == 'image_url':
+                                image = item['image_url']['url']
+                                break
+                        if image:
+                            break
+                
+                if action and 'name' in action:
+                    actions.append(action)
+                    if image:
+                        images.append(image)
+            
+            if not actions:
+                self.logger.warning("[SelfEvolve] No actions extracted from trajectory")
+                return False
+            
+            # Format actions text for takeaway generation
+            actions_text = "\n".join(
+                f"- {a['name']}: {a.get('arguments', {}).get('reasoning', '')}" 
+                for a in actions[:8]
+            )
+            
+            # Get first image for embedding and takeaway
+            first_image = images[0] if images else None
+            
+            # Generate takeaway using tool LLM
+            takeaway = self._generate_takeaway_for_graph(
+                task=task_description,
+                actions_text=actions_text,
+                image_b64=first_image,
+            )
+            
+            # Extract tags
+            tags = set()
+            if self.graph_memory.tag_extractor:
+                tags = self.graph_memory.tag_extractor.extract_tags(takeaway, domain)
+            tags.add(f"#{domain.lower()}")
+            
+            # Compute embedding using CLIP
+            embedding_model = CLIPMultimodalSimilarity()
+            eval_type = getattr(self.args, 'evaluation_type', '')
+            query_text = f"{eval_type}_{domain}: {task_description}" if eval_type else task_description
+            embedding = embedding_model.get_multimodal_embeddings([query_text], [first_image])[0]
+            
+            # Create trajectory ID
+            traj_id = f"{domain}--{Path(trajectory_file).stem}"
+            
+            # Create TaggedTrajectory with full_data for continuous memory
+            new_traj = TaggedTrajectory(
+                id=traj_id,
+                takeaway=takeaway,
+                tags=tags,
+                embedding=embedding,
+                domain=domain,
+                full_data={
+                    'task_description': task_description,
+                    'file_path': trajectory_file,
+                    'actions': actions,
+                    'images': images,
+                },
+            )
+            
+            # Add to graph with deduplication
+            if hasattr(self.graph_memory, 'add_trajectory_with_dedup') and self.graph_memory.llm is not None:
+                result = self.graph_memory.add_trajectory_with_dedup(new_traj)
+                self.logger.info(f"[SelfEvolve] Added trajectory with dedup: {result}")
+            else:
+                self.graph_memory.add_trajectory(new_traj)
+                self.logger.info(f"[SelfEvolve] Added trajectory: {traj_id}")
+            
+            # Update FAISS index in retriever
+            self.graph_memory_retriever.add_trajectory(new_traj)
+            
+            # Track additions for persistence
+            if not hasattr(self, '_self_evolve_addition_count'):
+                self._self_evolve_addition_count = 0
+            self._self_evolve_addition_count += 1
+            
+            # Persist graph periodically
+            persist_interval = getattr(self.args, 'graph_persist_interval', 5)
+            if self._self_evolve_addition_count % persist_interval == 0:
+                graph_path = getattr(self.args, 'graph_memory_index_path', None)
+                if graph_path:
+                    self.graph_memory.save(graph_path)
+                    self.logger.info(f"[SelfEvolve] Persisted graph to {graph_path} "
+                                    f"(total: {len(self.graph_memory)} trajectories)")
+            
+            return True
+            
+        except Exception as e:
+            self.logger.error(f"[SelfEvolve] Failed to add trajectory: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
     
     def reset(self, test_config_file: str) -> None:
         """Reset the agent for a new task"""

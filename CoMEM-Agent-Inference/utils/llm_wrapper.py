@@ -109,7 +109,7 @@ class LLMWrapper:
                 pass
         
         self.last_usage = {'prompt_tokens': total_tokens}
-        print(f"Qwen2.5-VL tokenizer counted tokens: {total_tokens}")
+        # print(f"Qwen2.5-VL tokenizer counted tokens: {total_tokens}")
         
         return response
     

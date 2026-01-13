@@ -58,11 +58,33 @@ def main():
         run_tests_webvoyager(args, agent, test_file_list)
     elif args.evaluation_type == "mind2web":
         test_file_list = glob.glob(os.path.join(f"data/benchmarks/mind2web/{args.domain}", "**", "*.json"), recursive=True)
+        # Sort by task_id to ensure consistent ordering (Info_1, Info_2, ..., Info_100)
+        def extract_task_num(path):
+            import re
+            basename = os.path.basename(path)
+            match = re.search(r'_(\d+)\.json$', basename)
+            return int(match.group(1)) if match else 0
+        test_file_list = sorted(test_file_list, key=extract_task_num)
+        # Apply start/end index filtering
+        test_file_list = test_file_list[args.test_start_idx:args.test_end_idx]
         if not args.debug:
             test_file_list = get_unfinished(test_file_list, args.result_dir, 'data/benchmarks/mind2web')
-        logger.info(f"Total {len(test_file_list)} tasks to process")
+        logger.info(f"Total {len(test_file_list)} tasks to process (idx {args.test_start_idx} to {args.test_end_idx})")
         # Use the WebVoyager runner for Mind2Web tasks (shared pipeline).
         # Mind2Web configs are supported by the WebVoyager runner via `sites` -> `site` mapping.
+        run_tests_webvoyager(args, agent, test_file_list)
+    elif args.evaluation_type == "mind2web_executable":
+        # Run on curated executable subset (tasks verified as accessible)
+        test_file_list = glob.glob(os.path.join(f"data/benchmarks/mind2web_executable/{args.domain}", "**", "*.json"), recursive=True)
+        def extract_task_num(path):
+            import re
+            basename = os.path.basename(path)
+            match = re.search(r'_(\d+)\.json$', basename)
+            return int(match.group(1)) if match else 0
+        test_file_list = sorted(test_file_list, key=extract_task_num)
+        if not args.debug:
+            test_file_list = get_unfinished(test_file_list, args.result_dir, 'data/benchmarks/mind2web_executable')
+        logger.info(f"[mind2web_executable] Total {len(test_file_list)} executable tasks to process")
         run_tests_webvoyager(args, agent, test_file_list)
     elif args.evaluation_type == "expand_memory":
         test_file_list = create_test_file_list_expand_memory(args.domain, args.test_start_idx, args.test_end_idx)

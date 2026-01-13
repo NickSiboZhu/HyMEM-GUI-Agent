@@ -57,8 +57,13 @@ class DirectTransformersModel:
         self.max_tokens = 10**4
         self.checkpoint_path = kwargs.get('checkpoint_path', model_name)
         self.args = kwargs.get('args', None)
-        # Load processor and tokenizer
-        self.processor = AutoProcessor.from_pretrained(self.checkpoint_path, use_fast=True)
+        # Load processor and tokenizer - use base model for Qwen3-VL checkpoints
+        if '3' in self.checkpoint_path and '2_5' not in self.checkpoint_path:
+            processor_path = "Qwen/Qwen3-VL-8B-Instruct"
+            print(f"Using Qwen3-VL base processor from: {processor_path}")
+        else:
+            processor_path = self.checkpoint_path
+        self.processor = AutoProcessor.from_pretrained(processor_path, use_fast=True)
         self.tokenizer = self.processor.tokenizer
         
         # Import the custom model class
@@ -70,19 +75,45 @@ class DirectTransformersModel:
             )
         if train_repo_root not in sys.path:
             sys.path.insert(0, train_repo_root)
-        if 'full-sft' in self.args.model:
-            print('Using full-sft model')
-            from src_agent.training.qwenVL_inference_full_sft import Qwen2_5_VLForConditionalGeneration_new
+        if '2_5' in self.args.checkpoint_path:
+            if 'full-sft' in self.args.model:
+                print('Using 2_5 full-sft model')
+                from src_agent.training.qwenVL_inference_full_sft import Qwen2_5_VLForConditionalGeneration_new
+            else:
+                print('Using 2_5 normal model')
+                from src_agent.training.qwenVL_inference import Qwen2_5_VLForConditionalGeneration_new
+            self.model = Qwen2_5_VLForConditionalGeneration_new.from_pretrained(
+                self.checkpoint_path,
+                torch_dtype=torch.bfloat16,
+                attn_implementation="flash_attention_2",
+                device_map="auto",
+                low_cpu_mem_usage=True
+            )
+        elif '3' in self.args.checkpoint_path:
+            print('Using 3 VL model')
+            print(f"Loading model from checkpoint: {self.checkpoint_path}")
+            from src_agent.training.qwen3VL_compressor import Qwen3VLForConditionalGeneration_new
+            self.model = Qwen3VLForConditionalGeneration_new.from_pretrained(
+                self.checkpoint_path,
+                torch_dtype=torch.bfloat16,
+                attn_implementation="flash_attention_2",
+                device_map="auto",
+                low_cpu_mem_usage=True
+            )
         else:
-            print('Using normal model')
-            from src_agent.training.qwenVL_inference import Qwen2_5_VLForConditionalGeneration_new
-        self.model = Qwen2_5_VLForConditionalGeneration_new.from_pretrained(
-            self.checkpoint_path,
-            torch_dtype=torch.bfloat16,
-            attn_implementation="flash_attention_2",
-            device_map="auto",
-            low_cpu_mem_usage=True
-        )
+            if 'full-sft' in self.args.model:
+                print('Using full-sft model')
+                from src_agent.training.qwenVL_inference_full_sft import Qwen2_5_VLForConditionalGeneration_new
+            else:
+                print('Using normal model')
+                from src_agent.training.qwenVL_inference import Qwen2_5_VLForConditionalGeneration_new
+            self.model = Qwen2_5_VLForConditionalGeneration_new.from_pretrained(
+                self.checkpoint_path,
+                torch_dtype=torch.bfloat16,
+                attn_implementation="flash_attention_2",
+                device_map="auto",
+                low_cpu_mem_usage=True
+            )
         
         # Load model_inf weights from checkpoint with key remapping
         # Checkpoint has old structure: model_inf.model.layers.* and model_inf.visual.*

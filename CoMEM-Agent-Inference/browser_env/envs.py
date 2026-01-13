@@ -377,36 +377,42 @@ class ScriptBrowserEnv(Env[dict[str, Observation], Action]):
         """
         Check if the page content indicates blocking
         
+        NOTE: Rule-based blocking is disabled. VLM-based executability 
+        evaluation is done in post-processing (scripts/curate_mind2web_subset.py).
+        This allows the agent to attempt all tasks and let VLM decide
+        which are truly executable vs blocked.
+        
         Args:
             content: Page content to analyze
             
         Returns:
             True if blocked, False otherwise
         """
-        if not content:
-            return True
+        # DISABLED: VLM handles executability check in post-processing
+        # if not content:
+        #     return True
+        #     
+        # # Common blocking indicators
+        # blocking_indicators = [
+        #     "access denied",
+        #     "blocked",
+        #     "forbidden",
+        #     "403 forbidden",
+        #     "captcha",
+        # ]
+        # 
+        # content_lower = content.lower()
+        # for indicator in blocking_indicators:
+        #     if indicator in content_lower:
+        #         print(f"Blocked by {indicator}")
+        #         return True
+        # 
+        # # Check for very short content (likely blocking page)
+        # if len(content.strip()) < 100:
+        #     print("Blocked by short content")
+        #     return True
             
-        # Common blocking indicators
-        blocking_indicators = [
-            "access denied",
-            "blocked",
-            "forbidden",
-            "403 forbidden",
-            "captcha",
-        ]
-        
-        content_lower = content.lower()
-        for indicator in blocking_indicators:
-            if indicator in content_lower:
-                print(f"Blocked by {indicator}")
-                return True
-        
-        # Check for very short content (likely blocking page)
-        if len(content.strip()) < 100:
-            print("Blocked by short content")
-            return True
-            
-        return False
+        return False  # Always allow agent to proceed; VLM evaluates later
     
     def check_if_done(self, old_image_bs64: str, new_image_bs64: str, action_str: str, tool_llm: Any) -> bool:
         """

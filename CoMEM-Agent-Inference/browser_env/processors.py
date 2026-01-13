@@ -502,7 +502,7 @@ class SimpleImageObservationProcessor(ObservationProcessor):
         try:
             screenshot_bytes = page.screenshot()
         except:
-            page.wait_for_timeout(60000)
+            page.wait_for_timeout(5000)
             try:
                 screenshot_bytes = page.screenshot()
             except:

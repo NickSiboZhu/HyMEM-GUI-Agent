@@ -27,6 +27,8 @@ GROUNDING_MODE="auto"        # auto|prefer|force|off
 MAX_STEPS=15
 MAX_OBS_LENGTH=8192
 RESULT_DIR="results"
+TEST_START_IDX=""
+TEST_END_IDX=""
 USE_DISCRETE_MEMORY=false
 USE_CONTINUOUS_MEMORY=false
 USE_HISTORY=false
@@ -51,10 +53,15 @@ USE_GRAPH_MEMORY=false
 GRAPH_MEMORY_INDEX_PATH=""
 GRAPH_TAG_CACHE_PATH=""
 GRAPH_EXPAND_HOPS=""
+GRAPH_INITIAL_SEEDS=""
 GRAPH_DIVERSITY_WEIGHT=""
 GRAPH_SIMILAR_NUM=""
 USE_DYNAMIC_MEMORY_UPDATE=false
 MAX_MEMORY_UPDATES=""
+
+# Self-evolving graph memory options
+USE_SELF_EVOLVING_MEMORY=false
+GRAPH_PERSIST_INTERVAL=""
 
 # Get script directory and project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -198,6 +205,10 @@ while [[ $# -gt 0 ]]; do
             GRAPH_EXPAND_HOPS="$2"
             shift 2
             ;;
+        --graph_initial_seeds)
+            GRAPH_INITIAL_SEEDS="$2"
+            shift 2
+            ;;
         --graph_diversity_weight)
             GRAPH_DIVERSITY_WEIGHT="$2"
             shift 2
@@ -214,6 +225,14 @@ while [[ $# -gt 0 ]]; do
             MAX_MEMORY_UPDATES="$2"
             shift 2
             ;;
+        --use_self_evolving_memory)
+            USE_SELF_EVOLVING_MEMORY=true
+            shift
+            ;;
+        --graph_persist_interval)
+            GRAPH_PERSIST_INTERVAL="$2"
+            shift 2
+            ;;
         --max_steps)
             MAX_STEPS="$2"
             shift 2
@@ -222,11 +241,19 @@ while [[ $# -gt 0 ]]; do
             RESULT_DIR="$2"
             shift 2
             ;;
+        --test_start_idx)
+            TEST_START_IDX="$2"
+            shift 2
+            ;;
+        --test_end_idx)
+            TEST_END_IDX="$2"
+            shift 2
+            ;;
         --help|-h)
             echo "Usage: $0 [OPTIONS]"
             echo ""
             echo "Options:"
-            echo "  --eval_type TYPE               Evaluation type (mmina, mind2web, webvoyager)"
+            echo "  --eval_type TYPE               Evaluation type (mmina, mind2web, mind2web_executable, webvoyager)"
             echo "  --domain DOMAIN                Domain for evaluation"
             echo "  --model MODEL                  Model to use for agent (default: qwen2.5-vl)"
             echo "  --grounding_model_name MODEL   Model to use for grounding (default: ui-ins-7b)"
@@ -234,6 +261,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --grounding_mode MODE          Grounding usage: auto|prefer|force|off (default: auto)"
             echo "  --max_steps N                  Maximum steps per task (default: 15)"
             echo "  --result_dir DIR               Results directory (default: results)"
+            echo "  --test_start_idx N             Start index for task list (default: 0)"
+            echo "  --test_end_idx N               End index for task list (default: all)"
             echo "  --use_discrete_memory          Enable discrete memory (VLM-summarized trajectories)"
             echo "  --use_continuous_memory        Enable continuous memory (trained Q-Former)"
             echo "  --collect_training_data        Collect training data during evaluation"
@@ -256,10 +285,13 @@ while [[ $# -gt 0 ]]; do
             echo "  --graph_memory_index_path PATH Path to saved graph index"
             echo "  --graph_tag_cache_path PATH    Path to cache extracted tags"
             echo "  --graph_expand_hops N          Number of hops to expand in graph (default: 1)"
+            echo "  --graph_initial_seeds N        Number of FAISS seeds in Phase 1 (default: k/2, set to 1 for expansion-heavy)"
             echo "  --graph_diversity_weight N     Weight for diversity vs similarity (default: 0.3)"
             echo "  --graph_similar_num N          Number of trajectories to retrieve (default: 5)"
             echo "  --use_dynamic_memory_update    Enable dynamic memory update (VLM checkpoint after each action)"
             echo "  --max_memory_updates N         Maximum number of memory updates per task (default: 3)"
+            echo "  --use_self_evolving_memory     Enable self-evolving graph memory (add successful trajectories online)"
+            echo "  --graph_persist_interval N     Persist graph to disk every N successful additions (default: 5)"
             echo "  --help, -h                     Show this help message"
             echo ""
             echo "Supported Evaluation Types & Domains:"
@@ -284,11 +316,11 @@ done
 
 # Validate evaluation type
 case $EVAL_TYPE in
-    mmina|mind2web|webvoyager)
+    mmina|mind2web|mind2web_executable|webvoyager)
         ;;
     *)
         echo "Error: Invalid evaluation type '$EVAL_TYPE'"
-        echo "Supported types: mmina, mind2web, webvoyager"
+        echo "Supported types: mmina, mind2web, mind2web_executable, webvoyager"
         exit 1
         ;;
 esac
@@ -414,6 +446,9 @@ fi
 if [ -n "$GRAPH_EXPAND_HOPS" ]; then
     CMD="$CMD --graph_expand_hops \"$GRAPH_EXPAND_HOPS\""
 fi
+if [ -n "$GRAPH_INITIAL_SEEDS" ]; then
+    CMD="$CMD --graph_initial_seeds \"$GRAPH_INITIAL_SEEDS\""
+fi
 if [ -n "$GRAPH_DIVERSITY_WEIGHT" ]; then
     CMD="$CMD --graph_diversity_weight \"$GRAPH_DIVERSITY_WEIGHT\""
 fi
@@ -425,6 +460,22 @@ if [ "$USE_DYNAMIC_MEMORY_UPDATE" = true ]; then
 fi
 if [ -n "$MAX_MEMORY_UPDATES" ]; then
     CMD="$CMD --max_memory_updates \"$MAX_MEMORY_UPDATES\""
+fi
+
+# Self-evolving graph memory flags
+if [ "$USE_SELF_EVOLVING_MEMORY" = true ]; then
+    CMD="$CMD --use_self_evolving_memory True"
+fi
+if [ -n "$GRAPH_PERSIST_INTERVAL" ]; then
+    CMD="$CMD --graph_persist_interval \"$GRAPH_PERSIST_INTERVAL\""
+fi
+
+# Test start/end index for limiting tasks
+if [ -n "$TEST_START_IDX" ]; then
+    CMD="$CMD --test_start_idx \"$TEST_START_IDX\""
+fi
+if [ -n "$TEST_END_IDX" ]; then
+    CMD="$CMD --test_end_idx \"$TEST_END_IDX\""
 fi
 
 # Print configuration
@@ -446,6 +497,7 @@ echo "Use Reasoning Bank:    $USE_REASONING_BANK"
 echo "Reasoning Bank MM:     $REASONING_BANK_MULTIMODAL"
 echo "Use Graph Memory:      $USE_GRAPH_MEMORY"
 echo "Use Dynamic Memory:    $USE_DYNAMIC_MEMORY_UPDATE"
+echo "Use Self-Evolving:     $USE_SELF_EVOLVING_MEMORY"
 echo "============================================"
 echo ""
 echo "Running command:"

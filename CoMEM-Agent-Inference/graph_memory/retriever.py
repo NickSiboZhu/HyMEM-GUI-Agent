@@ -30,7 +30,8 @@ class GraphMemoryRetriever:
     def __init__(self,
                  graph_builder: GraphBuilder,
                  embedding_model: Any = None,
-                 expand_hops: int = 1):
+                 expand_hops: int = 1,
+                 initial_seeds: int = None):
         """
         Initialize the retriever.
         
@@ -38,10 +39,13 @@ class GraphMemoryRetriever:
             graph_builder: GraphBuilder instance with trajectories
             embedding_model: Model for computing query embeddings (must have get_multimodal_embeddings)
             expand_hops: Number of hops to expand in graph
+            initial_seeds: Number of seeds to retrieve from FAISS in Phase 1.
+                          If None, defaults to k//2. Set to 1 to test expansion-heavy retrieval.
         """
         self.graph_builder = graph_builder
         self.embedding_model = embedding_model
         self.expand_hops = expand_hops
+        self.initial_seeds = initial_seeds
         
         # FAISS index
         self.faiss_index: Optional[faiss.Index] = None
@@ -151,14 +155,18 @@ class GraphMemoryRetriever:
             query_embedding = q[0]
         
 
-        # Phase 1: Get k/2 seeds from FAISS (leaving room for neighbors after expansion)
-        seed_count = max(k // 2, 1)  # At least 1 seed
+        # Phase 1: Get seeds from FAISS
+        # Use initial_seeds if specified, otherwise default to k//2
+        if self.initial_seeds is not None:
+            seed_count = max(self.initial_seeds, 1)
+        else:
+            seed_count = max(k // 2, 1)  # Default: k/2 seeds
         if self.faiss_index:
             seed_count = min(seed_count, self.faiss_index.ntotal)
         faiss_results = self._faiss_search(query_embedding, seed_count)
         faiss_scores = {traj_id: score for traj_id, score in faiss_results}
         seed_ids = set(faiss_scores.keys())
-        logger.info(f"[GraphMemoryRetriever] Phase 1: {len(seed_ids)} seeds from FAISS")
+        logger.info(f"[GraphMemoryRetriever] Phase 1: {len(seed_ids)} seeds from FAISS (initial_seeds={self.initial_seeds})")
         
         # Phase 2: Expand 1 hop from each seed
         candidates = set(seed_ids)

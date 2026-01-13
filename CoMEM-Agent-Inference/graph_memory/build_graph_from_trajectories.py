@@ -206,8 +206,8 @@ def load_trajectory_file(filepath: str) -> Optional[Dict]:
         rounds = data.get('rounds', [])
         total_rounds = data.get('total_rounds', len(rounds))
         
-        if total_rounds < 3 or total_rounds >= 15:
-            logger.info(f"Skipping {filepath}: {total_rounds} rounds (need 3-14)")
+        if total_rounds >= 15:
+            logger.info(f"Skipping {filepath}: {total_rounds} rounds (need < 15)")
             return None
         
         return data
@@ -257,6 +257,9 @@ def process_trajectory(
     if len(all_actions) < 2:
         logger.warning(f"Skipping {traj_id}: only {len(all_actions)} valid actions")
         return None
+    
+    # Get first screenshot (needed for both cache hit and miss)
+    first_image = all_images[0] if all_images else None
         
     # Check cache first for takeaway
     if traj_id in summary_cache:
@@ -265,9 +268,6 @@ def process_trajectory(
     else:
         # Format actions for summarization
         actions_text = format_actions_for_summary(all_actions, max_actions=8)
-        
-        # Get first screenshot for multimodal summarization
-        first_image = all_images[0] if all_images else None
         
         # Generate takeaway with VLM
         try:
@@ -508,7 +508,7 @@ def build_graph(
             elif result.startswith('skipped'):
                 dedup_results['skipped'] += 1
         else:
-        graph_builder.add_trajectory(trajectory)
+            graph_builder.add_trajectory(trajectory)
         
         processed += 1
         domain_counts[traj_domain] = domain_counts.get(traj_domain, 0) + 1

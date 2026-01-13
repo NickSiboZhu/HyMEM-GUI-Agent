@@ -211,6 +211,8 @@ def config() -> argparse.Namespace:
                        help="Path to cache extracted tags")
     parser.add_argument("--graph_expand_hops", type=int, default=1,
                        help="Number of hops to expand in graph traversal")
+    parser.add_argument("--graph_initial_seeds", type=int, default=None,
+                       help="Number of seeds to retrieve from FAISS in Phase 1. If None, defaults to k//2. Set to 1 to test expansion-heavy retrieval.")
     parser.add_argument("--graph_diversity_weight", type=float, default=0.3,
                        help="Weight for diversity vs similarity (0-1)")
     parser.add_argument("--graph_similar_num", type=int, default=5,
@@ -219,6 +221,12 @@ def config() -> argparse.Namespace:
                        help="Enable dynamic memory update (VLM checkpoint after each action)")
     parser.add_argument("--max_memory_updates", type=int, default=3,
                        help="Maximum number of memory updates per task (default: 3)")
+    
+    # Self-evolving graph memory configuration
+    parser.add_argument("--use_self_evolving_memory", type=bool, default=False,
+                       help="Enable self-evolving graph memory (add successful trajectories online)")
+    parser.add_argument("--graph_persist_interval", type=int, default=5,
+                       help="Persist graph to disk every N successful additions (default: 5)")
     
     args = parser.parse_args()
     args.instruction_path = 'agent/prompts/jsons/p_cot_ground_actree_2s.json'

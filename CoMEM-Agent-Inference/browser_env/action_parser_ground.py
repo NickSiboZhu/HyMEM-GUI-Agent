@@ -355,9 +355,8 @@ def execute_pixel_action(responses, page, image_processor=None, observation=None
                 page = _click_prefer_clickable(page, final_coords[0], final_coords[1])
                 print(f"Clicked at coordinates {final_coords} for element: {field_description}")
                 # Clear the field and type the text
-                # page.keyboard.press("Control+a")
-                for _ in range(50):
-                    page.keyboard.press("Delete")
+                page.keyboard.press("Control+a")
+                page.keyboard.press("Delete")
                 page.keyboard.type(text)
                 page.wait_for_timeout(1000)
                 page.keyboard.press("Enter")

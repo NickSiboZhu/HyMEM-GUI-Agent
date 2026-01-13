@@ -99,7 +99,7 @@ class TestRunner:
             intent = _c["intent"]    
             task_id = _c["task_id"]
             if "site" in _c:
-            site = _c["site"]
+                site = _c["site"]
             elif "sites" in _c:
                 sites = _c["sites"]
                 if not isinstance(sites, list):
@@ -429,6 +429,19 @@ class TestRunner:
                     saved_file = collector.end_conversation(conversation_summary, score)
                     if saved_file:
                         self.logger.info(f"Conversation saved: {saved_file}")
+                        
+                        # Self-evolving graph memory: add successful trajectories online
+                        if score == 1 and getattr(self.args, 'use_self_evolving_memory', False):
+                            if hasattr(self.agent, '_add_successful_trajectory_to_graph'):
+                                success = self.agent._add_successful_trajectory_to_graph(
+                                    trajectory_file=saved_file,
+                                    task_description=intent,
+                                    domain=site,
+                                )
+                                if success:
+                                    self.logger.info(f"[SelfEvolve] Successfully added to graph memory")
+                                else:
+                                    self.logger.info(f"[SelfEvolve] Failed to add to graph memory")
                     else:
                         self.logger.info("Conversation not saved")
                 else:
