@@ -20,7 +20,6 @@ Main results from the paper show:
 
 - Title: **Hybrid Self-evolving Structured Memory for GUI Agents**
 - Authors: **Sibo Zhu, Wenyi Wu, Kun Zhou, Stephen Wang, Biwei Huang**
-- Source package in this repo: [`Hybrid_Self_evolving_Structured_Memory_for_GUI_Agents.zip`](Hybrid_Self_evolving_Structured_Memory_for_GUI_Agents.zip)
 
 ## Repository Layout
 
