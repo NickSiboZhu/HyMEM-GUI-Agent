@@ -119,13 +119,6 @@ def config() -> argparse.Namespace:
         default=False,
         help="If True, use the fine-tuned checkpoint model (main LLM) for discrete memory summarization/digestion instead of tool_llm.",
     )
-    # Action Scaling Suggestion configuration
-    parser.add_argument("--experience_action_suggestions", type=bool, default=False)
-    parser.add_argument("--trajectory_dir", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/webvoyager_memory')
-    parser.add_argument("--state_embedding_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/action_scaling/state_embeddings/webvoyager_memory.npy')
-    # Concept memory configuration
-    parser.add_argument("--use_concept_memory", type=bool, default=False)
-    parser.add_argument("--concept_memory_path", type=str, default='/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/arc_memo/output/memory.json')
     # Implicit World Model configuration
     parser.add_argument("--use_implicit_world_model", type=bool, default=False)
     parser.add_argument("--faiss_index_path", type=str, default=None)
@@ -168,9 +161,9 @@ def config() -> argparse.Namespace:
     # Training data collection configuration
     parser.add_argument("--collect_training_data", action='store_true', default=False,
                         help="Enable collection of training data (prompts and responses)")
-    parser.add_argument("--training_data_dir", type=str, default="training_data",
+    parser.add_argument("--training_data_dir", type=str, default="data/training_data",
                         help="Directory to save training data files")
-    parser.add_argument("--memory_data_dir", type=str, nargs='+', default=["data/trajectories"],
+    parser.add_argument("--memory_data_dir", type=str, nargs='+', action='append', default=None,
                         help="One or more directories containing trajectory files for memory retrieval")
     # Subtask decomposition configuration
     parser.add_argument("--subtask", action='store_true', default=False, 
@@ -194,14 +187,6 @@ def config() -> argparse.Namespace:
                        help="Enable debug mode")
     
     parser.add_argument("--datetime", type=str, default=None)
-    # Hybrid memory
-    parser.add_argument("--use_hybrid_memory", action='store_true', default=False,
-                       help="Enable hierarchical hybrid graph-latent memory")
-    parser.add_argument("--hybrid_index_dir", type=str, default="hybrid_index",
-                       help="Directory for hybrid memory index")
-    parser.add_argument("--hybrid_k", type=int, default=3,
-                       help="Top-K phase exemplars to retrieve")
-    
     # Graph Memory configuration
     parser.add_argument("--use_graph_memory", type=bool, default=False,
                        help="Enable graph memory (FAISS + graph expansion for diversity)")
@@ -240,6 +225,17 @@ def config() -> argparse.Namespace:
         args.result_dir = f'results/{args.evaluation_type}/{args.model}/{args.domain}/{args.datetime}'
         
     # Set training data directory
-    args.training_data_dir = f"training_data/{args.evaluation_type}/{args.domain}/{args.model}/{args.datetime}"
+    args.training_data_dir = f"data/training_data/{args.evaluation_type}/{args.domain}/{args.model}/{args.datetime}"
+    # Normalize memory_data_dir to a flat list
+    if args.memory_data_dir is None:
+        args.memory_data_dir = ["data/trajectories"]
+    else:
+        flattened = []
+        for entry in args.memory_data_dir:
+            if isinstance(entry, list):
+                flattened.extend(entry)
+            else:
+                flattened.append(entry)
+        args.memory_data_dir = flattened
     
     return args 

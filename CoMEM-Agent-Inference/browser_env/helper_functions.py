@@ -108,10 +108,6 @@ class RenderHelper(object):
         if meta_data and 'step_history_reflection' in meta_data:
             step_history_reflection = meta_data['step_history_reflection']
             new_content += f"<div class='step_history_reflection'><pre>{step_history_reflection}</pre></div>\n"
-        # experience action suggestions
-        if meta_data and 'experience_action_suggestions' in meta_data:
-            experience_action_suggestions = meta_data['experience_action_suggestions']
-            new_content += f"<div class='experience_action_suggestions'><pre>{experience_action_suggestions}</pre></div>\n"
         # candidate actions
         if meta_data and 'candidate_actions_scores' in meta_data:
             candidate_actions_scores = meta_data['candidate_actions_scores']

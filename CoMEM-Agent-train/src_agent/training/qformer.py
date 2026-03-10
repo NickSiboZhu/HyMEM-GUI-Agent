@@ -149,6 +149,10 @@ class QFormer(nn.Module):
                     )
                 )
 
+        # DeepSpeed ZeRO hooks may access this attribute on nested modules.
+        for module in self.modules():
+            module.ds_grads_remaining = 0
+
     def forward(self, x, mask=None):
         latents = self.latents.repeat(x.size(0), 1, 1)  ## B (T L) C
         x = self.proj_in(x)
@@ -198,6 +202,10 @@ class SP_QFormer(nn.Module):
                     ]
                 )
             )
+
+        # Keep behavior aligned with QFormer when ZeRO hooks are enabled.
+        for module in self.modules():
+            module.ds_grads_remaining = 0
 
     def forward(self, x):
         latents = self.latents.repeat(x.size(0), 1, 1)  ## B (T L) C

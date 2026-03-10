@@ -36,10 +36,7 @@ from tools.gui_tools import ClickTool, TypeTool, ScrollTool, WaitTool, StopTool,
 from tools.analysis_tools import MapSearchTool, ContentAnalyzerTool
 from tools.web_search_tools import WebSearchTool
 
-from arc_memo.concept_mem.concept import ConceptMemory
-from arc_memo.concept_mem.select_simple import ConceptSelector, render_concepts_as_suggestions
 from memory.reasoning_bank import ReasoningBank
-from hybrid_memory.retriever import HybridRetriever
 
 
 def resize_image_base64(base64_string: str) -> str:
@@ -97,8 +94,8 @@ class FunctionCallAgent:
         print(self.function_map)
         print('*'*50, 'function_map', '*'*50)
         
-        training_data_dir = getattr(args, 'training_data_dir', 'training_data')
-        memory_data_dirs = getattr(args, 'memory_data_dir', ['training_data'])
+        training_data_dir = getattr(args, 'training_data_dir', 'data/training_data')
+        memory_data_dirs = getattr(args, 'memory_data_dir', ['data/training_data'])
         # Ensure memory_data_dirs is a list
         if isinstance(memory_data_dirs, str):
             memory_data_dirs = [memory_data_dirs]
@@ -117,38 +114,25 @@ class FunctionCallAgent:
         else:
             self.training_collector = None
         
-        # Initialize discrete memory system if enabled
-        if hasattr(args, 'use_discrete_memory') and args.use_discrete_memory:
+        # Initialize trajectory memory system if any retrieval-based memory is enabled
+        use_discrete_memory = bool(getattr(args, 'use_discrete_memory', False))
+        use_continuous_memory = bool(getattr(args, 'use_continuous_memory', False))
+        if use_discrete_memory or use_continuous_memory:
             from memory.experience_memory import Memory
             # Determine if multimodal memory should be used
             multimodal = True
             # Check if there's a saved index path
             faiss_index_path = getattr(args, 'faiss_index_path', None)
-            print(f"Initializing Discrete Memory system (multimodal: {multimodal})...")
+            print(f"Initializing Trajectory Memory system (multimodal: {multimodal})...")
             self.memory = Memory(training_data_path=self.memory_data_dirs[0], multimodal=multimodal, faiss_index_path=faiss_index_path, agent=self, bank_size=args.bank_size)
-            print("Discrete Memory system initialized successfully")
-            self.experience_memory = None
-            self.experience_texts, self.experience_images, self.file_id_list = None, None, None
+            print("Trajectory Memory system initialized successfully")
         else:
             self.memory = None
+        self.experience_memory = None
+        self.experience_texts, self.experience_images, self.file_id_list = None, None, None
             
-        # Initialize experience action suggestions if enabled
-        if self.args.experience_action_suggestions:
-            from action_scaling.trajectory_analyzer import TrajectoryAnalyzer
-            self.trajectory_analyzer = TrajectoryAnalyzer(trajectory_dir=args.trajectory_dir, state_embedding_path=args.state_embedding_path, tool_llm=self.tool_llm)
-            if args.state_embedding_path is None:
-                self.trajectory_analyzer.compute_state_embeddings()
-        else:
-            self.trajectory_analyzer = None
-            
-        # Initialize concept memory if enabled
-        if self.args.use_concept_memory:
-            self.concept_memory = ConceptMemory()
-            self.concept_memory.load_from_file(args.concept_memory_path)
-            self.selector = ConceptSelector()
-            self.selector.precompute_cue_embeddings(self.concept_memory)
-        else:
-            self.concept_memory, self.selector = None, None
+        self.trajectory_analyzer = None
+        self.concept_memory, self.selector = None, None
         # Initialize reasoning bank (optional)
         self.reasoning_bank = None
         if hasattr(self.args, 'use_reasoning_bank') and self.args.use_reasoning_bank:
@@ -178,14 +162,6 @@ class FunctionCallAgent:
         self.last_page_goto_result = None
         self.last_web_search_result = None
         self.last_web_search_screenshots = None
-        self.last_hybrid_exemplars = None
-        # Initialize hybrid memory retriever (optional)
-        self.hybrid_retriever = None
-        try:
-            if getattr(self.args, 'use_hybrid_memory', False):
-                self.hybrid_retriever = HybridRetriever(getattr(self.args, 'hybrid_index_dir', 'hybrid_index'))
-        except Exception as e:
-            self.logger.warning(f"[HybridMemory] initialization failed: {e}")
         
         # Initialize graph memory system (optional)
         self.graph_memory = None
@@ -359,15 +335,31 @@ class FunctionCallAgent:
         # Resolve prompt file paths relative to this file's location
         agent_dir = os.path.dirname(os.path.abspath(__file__))
         
-        # Build discrete memory (only once per task - cached in self.experience_memory)
-        if getattr(self.args, "use_discrete_memory", False) and self.memory is not None and self.experience_memory is None:
+        # Retrieve similar trajectories once per task for memory-enabled modes.
+        needs_experience_retrieval = (
+            self.memory is not None
+            and (getattr(self.args, "use_discrete_memory", False) or getattr(self.args, "use_continuous_memory", False))
+            and self.experience_texts is None
+            and self.experience_images is None
+        )
+        if needs_experience_retrieval:
             first_image = self._get_first_screenshot(trajectory)
-            print(f'[Discrete Memory] Retrieving similar trajectories with similar_num: {self.args.similar_num}')
+            print(f'[Memory] Retrieving similar trajectories with similar_num: {self.args.similar_num}')
             _, self.experience_texts, self.experience_images, self.file_id_list = self.memory.construct_experience_memory(
                 intent, self, current_image=first_image,
                 dataset=self.args.evaluation_type, domain=self.args.domain,
                 similar_num=self.args.similar_num
             )
+            if len(self.experience_texts) == 0 or len(self.experience_images) == 0:
+                raise ValueError(
+                    f"No trajectories retrieved for memory-enabled run "
+                    f"(evaluation_type={self.args.evaluation_type}, domain={self.args.domain}, "
+                    f"memory_data_dir={self.memory_data_dirs})."
+                )
+
+        # Build discrete memory block (only once per task - cached in self.experience_memory)
+        if getattr(self.args, "use_discrete_memory", False) and self.experience_memory is None:
+            first_image = self._get_first_screenshot(trajectory)
             self.experience_memory = self._build_discrete_memory_block(
                 intent=intent,
                 file_id_list=self.file_id_list,
@@ -1574,48 +1566,8 @@ Actions to evaluate:
                                         experience_texts=self.experience_texts, experience_images=self.experience_images,
                                         file_id_list=self.file_id_list)
         else:
-            # Optional: feed hybrid exemplars as experience when no memory is present
-            if getattr(self.args, 'use_continuous_memory', False) and self.memory is None and self.last_hybrid_exemplars:
-                try:
-                    # Build minimal experience inputs from latent packs (summary + keyframes)
-                    exp_texts = []
-                    exp_images = []
-                    for ex in self.last_hybrid_exemplars:
-                        lp_path = ex.get("latent_pack_path")
-                        if not lp_path or not os.path.exists(lp_path):
-                            continue
-                        npz = np.load(lp_path)
-                        meta_json = bytes(npz["meta_json"].astype(np.uint8).tolist()).decode("utf-8")
-                        import json as _json
-                        meta = _json.loads(meta_json)
-                        summary_text = meta.get("summary_text", "")
-                        kfps = meta.get("keyframe_paths", []) or []
-                        imgs_b64 = []
-                        for p in kfps[:2]:
-                            try:
-                                with open(p, "rb") as f:
-                                    b64 = base64.b64encode(f.read()).decode("utf-8")
-                                    imgs_b64.append(f"data:image/png;base64,{b64}")
-                            except Exception:
-                                pass
-                        if summary_text:
-                            exp_texts.append([summary_text])
-                        if imgs_b64:
-                            exp_images.append(imgs_b64)
-                    if exp_texts or exp_images:
-                        responses, original_inputs, original_outputs = self.llm.chat(
-                            messages=messages, stream=False,
-                            experience_texts=exp_texts if exp_texts else None,
-                            experience_images=exp_images if exp_images else None
-                        )
-                    else:
-                        responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
-                except Exception as e:
-                    self.logger.warning(f"[HybridMemory] continuous bridge failed: {e}")
-                    responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
-            else:
-                # Call the LLM with function calling
-                responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
+            # Call the LLM with function calling
+            responses, original_inputs, original_outputs = self.llm.chat(messages=messages, stream=False)
         meta_data['original_inputs'] = original_inputs
         meta_data['original_outputs'] = original_outputs
         meta_data['original_responses'] = responses
@@ -1970,23 +1922,6 @@ Actions to evaluate:
                 
             # Note: visual history (image, action) pairs are intentionally not injected to reduce context.
                 
-        # Add experience action suggestions
-        if self.args.experience_action_suggestions:
-            experience_action_suggestions = self.trajectory_analyzer.get_action_recommendations( f"data:image/png;base64,{trajectory[-1]['observation']['image']}")
-            meta_data['experience_action_suggestions'] = experience_action_suggestions
-            messages.append({'role': 'user','content': [
-                {"type": "text", "text": "The following is the experience action suggestions based on the current state: "},
-                {"type": "text", "text": experience_action_suggestions}
-            ]})
-        if self.args.use_concept_memory:
-            # Temperary use task query to retrieve conncept, can be updated dynamically
-            concept_suggestions = self.selector.select_concepts(intent, self.concept_memory, top_k=5)
-            concept_suggestions = render_concepts_as_suggestions(self.concept_memory, concept_suggestions)
-            meta_data['concept_suggestions'] = concept_suggestions
-            messages.append({'role': 'user','content': [
-                {"type": "text", "text": "The following are some suggestions based on the current task: "},
-                {"type": "text", "text": concept_suggestions}
-            ]})
         # Add recent trajectory information
         if trajectory:
             recent_obs = trajectory[-1]
@@ -1995,33 +1930,6 @@ Actions to evaluate:
                 if 'image' in obs:
                     # Generate a description of the current page using LLM
                     page_description = self._generate_page_description(obs["image"])
-                    # Inject hybrid memory phase exemplars if enabled
-                    try:
-                        if self.hybrid_retriever is not None:
-                            topk = getattr(self.args, 'hybrid_k', 3)
-                            exemplars = self.hybrid_retriever.retrieve(
-                                intent=current_task,
-                                image_b64=obs['image'],
-                                domain=self.args.domain,
-                                k=topk,
-                                page_description=page_description
-                            )
-                            if exemplars:
-                                self.last_hybrid_exemplars = exemplars
-                                # Build a compact exemplar block
-                                lines = ["[Phase Exemplars]"]
-                                for ex in exemplars:
-                                    priors = ex.get("priors") or {}
-                                    priors_str = ", ".join(f"{k}:{v}" for k, v in list(priors.items())[:3])
-                                    lines.append(f"- {ex.get('role','')} | {ex.get('summary','')}")
-                                    if priors_str:
-                                        lines.append(f"  priors: {priors_str}")
-                                messages.append({
-                                    'role': 'user',
-                                    'content': "\n".join(lines)
-                                })
-                    except Exception as e:
-                        self.logger.warning(f"[HybridMemory] retrieval failed: {e}")
                     # Inject reasoning bank hints at the first turn when enabled
                     if getattr(self.args, 'use_reasoning_bank', False) and self.reasoning_bank is not None:
                         try:
@@ -2953,7 +2861,6 @@ REMEMBER: Output ONLY valid key-value pairs, nothing else."""
         self.experience_texts = None
         self.experience_images = None
         self.file_id_list = None
-        self.last_hybrid_exemplars = None
         self.graph_memory_block = None  # Clear graph memory block for new task
         
         # Reset dynamic memory update state

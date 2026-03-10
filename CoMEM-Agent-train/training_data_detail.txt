@@ -1,0 +1,7 @@
+Valid files: 1009
+CLICK_NUM: 0/8784, 0.0%
+TYPE_NUM: 0/8784, 0.0%
+SCROLL_NUM: 0/8784, 0.0%
+STOP_NUM: 0/8784, 0.0%
+ANALYZE_NUM: 0/8784, 0.0%
+valid_file_nums_per_dataset: {'webvoyager_new': 0, 'guiact': 0, 'mind2web': 1009, 'webvoyager': 0}

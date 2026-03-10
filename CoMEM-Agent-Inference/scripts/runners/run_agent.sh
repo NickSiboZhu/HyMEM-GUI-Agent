@@ -161,13 +161,20 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --memory_data_dir)
-            # Accumulate multiple directories (space-separated)
-            if [ -z "$MEMORY_DATA_DIRS" ]; then
-                MEMORY_DATA_DIRS="$2"
-            else
-                MEMORY_DATA_DIRS="$MEMORY_DATA_DIRS $2"
+            # Accumulate one or more directories until the next flag
+            shift
+            if [ -z "${1:-}" ] || [[ "$1" == --* ]]; then
+                echo "Error: --memory_data_dir requires at least one path"
+                exit 1
             fi
-            shift 2
+            while [ $# -gt 0 ] && [[ "$1" != --* ]]; do
+                if [ -z "$MEMORY_DATA_DIRS" ]; then
+                    MEMORY_DATA_DIRS="$1"
+                else
+                    MEMORY_DATA_DIRS="$MEMORY_DATA_DIRS $1"
+                fi
+                shift
+            done
             ;;
         --faiss_index_path)
             FAISS_INDEX_PATH="$2"

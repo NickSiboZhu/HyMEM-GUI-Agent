@@ -7,12 +7,41 @@ import numpy as np
 import transformers.models.qwen2_vl.modeling_qwen2_vl
 import transformers.models.qwen2_5_vl.modeling_qwen2_5_vl
 from flash_attn.layers.rotary import apply_rotary_emb
-from liger_kernel.transformers.fused_linear_cross_entropy import (
-    LigerFusedLinearCrossEntropyLoss
-)
-from liger_kernel.transformers.swiglu import LigerSwiGLUMLP
-from liger_kernel.transformers.rms_norm import LigerRMSNorm
-from liger_kernel.transformers.qwen2vl_mrope import liger_multimodal_rotary_pos_emb
+
+LigerFusedLinearCrossEntropyLoss = None
+LigerSwiGLUMLP = None
+LigerRMSNorm = None
+liger_multimodal_rotary_pos_emb = None
+
+
+def _load_liger_components():
+    global LigerFusedLinearCrossEntropyLoss, LigerSwiGLUMLP, LigerRMSNorm, liger_multimodal_rotary_pos_emb
+    if (
+        LigerFusedLinearCrossEntropyLoss is not None
+        and LigerSwiGLUMLP is not None
+        and LigerRMSNorm is not None
+        and liger_multimodal_rotary_pos_emb is not None
+    ):
+        return
+
+    try:
+        from liger_kernel.transformers.fused_linear_cross_entropy import (
+            LigerFusedLinearCrossEntropyLoss as _LigerFusedLinearCrossEntropyLoss,
+        )
+        from liger_kernel.transformers.swiglu import LigerSwiGLUMLP as _LigerSwiGLUMLP
+        from liger_kernel.transformers.rms_norm import LigerRMSNorm as _LigerRMSNorm
+        from liger_kernel.transformers.qwen2vl_mrope import (
+            liger_multimodal_rotary_pos_emb as _liger_multimodal_rotary_pos_emb,
+        )
+    except ModuleNotFoundError as exc:
+        raise ModuleNotFoundError(
+            "liger_kernel is required when `use_liger=True`."
+        ) from exc
+
+    LigerFusedLinearCrossEntropyLoss = _LigerFusedLinearCrossEntropyLoss
+    LigerSwiGLUMLP = _LigerSwiGLUMLP
+    LigerRMSNorm = _LigerRMSNorm
+    liger_multimodal_rotary_pos_emb = _liger_multimodal_rotary_pos_emb
 
 
 def apply_rotary_pos_emb_flashatt_fp32(tensor: torch.Tensor, freqs: torch.Tensor) -> torch.Tensor:
@@ -24,12 +53,14 @@ def apply_rotary_pos_emb_flashatt_fp32(tensor: torch.Tensor, freqs: torch.Tensor
 
 def replace_qwen_2_with_mixed_modality_forward(use_liger=True):
     if use_liger:
+        _load_liger_components()
         transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2VLForConditionalGeneration.forward = qwen_2_mixed_modality_forward_with_flce
     else:
         transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2VLForConditionalGeneration.forward = qwen_2_mixed_modality_forward
 
 def replace_qwen2_5_with_mixed_modality_forward(use_liger=True):
     if use_liger:
+        _load_liger_components()
         transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLForConditionalGeneration.forward = qwen2_5_mixed_modality_forward_with_flce
         transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.apply_rotary_pos_emb_flashatt = (apply_rotary_pos_emb_flashatt_fp32)
         transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2MLP = LigerSwiGLUMLP

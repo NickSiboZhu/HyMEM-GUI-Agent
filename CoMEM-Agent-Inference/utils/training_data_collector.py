@@ -28,7 +28,7 @@ sys.path.insert(0, 'GUI-Agent')
 
 
 class TrainingDataCollector:
-    def __init__(self, output_dir: str = "training_data", enabled: bool = True):
+    def __init__(self, output_dir: str = "data/training_data", enabled: bool = True):
         """
         Initialize the training data collector
         

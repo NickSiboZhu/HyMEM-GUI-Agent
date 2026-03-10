@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-path = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/training_data/expand_memory'
+path = 'data/training_data/expand_memory'
 all_subsets = os.listdir(path)
 all_subsets = [subset for subset in all_subsets if os.path.isdir(os.path.join(path, subset))]
 all_subsets = [subset.split('_')[0] for subset in all_subsets]
@@ -34,7 +34,7 @@ print(all_subsets)
 def extract_domain_from_path(file_path: str) -> str:
     """
     Extract domain from file path.
-    Expected format: /home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/training_data/expand_memory/{domain}/...
+    Expected format: data/training_data/expand_memory/{domain}/...
     
     Args:
         file_path: Full path to the file

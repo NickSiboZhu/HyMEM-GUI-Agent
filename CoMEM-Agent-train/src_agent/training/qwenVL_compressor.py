@@ -11,25 +11,47 @@ from torch.nn import CrossEntropyLoss
 from transformers.utils import logging
 import numpy as np
 from qformer import QFormer
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, AutoConfig
 logger = logging.get_logger(__name__)
 
 
-        
 class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration):
+
+    @classmethod
+    def from_pretrained(cls, pretrained_model_name_or_path, *model_args, config=None, cache_dir=None, **kwargs):
+        if config is None and cache_dir is not None:
+            config = AutoConfig.from_pretrained(pretrained_model_name_or_path, cache_dir=cache_dir)
+        if config is not None and cache_dir is not None:
+            config._cache_dir = cache_dir
+        model = super().from_pretrained(
+            pretrained_model_name_or_path, *model_args, config=config, cache_dir=cache_dir, **kwargs
+        )
+        model._initialize_model_inf()
+        return model
 
     def __init__(self, config):
         super().__init__(config)
-        # EDIT: Initialize custom models
-        self.model_inf = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct",
-            torch_dtype=torch.bfloat16,
-            attn_implementation="flash_attention_2"
+        model_source = getattr(config, "_name_or_path", None)
+        if not model_source:
+            raise ValueError("Qwen config is missing `_name_or_path`; cannot determine model source.")
+        cache_dir = getattr(config, "_cache_dir", None)
+        self._model_source = model_source
+        self._cache_dir = cache_dir
+        self.model_inf = None
+        self._model_inf_buffer_device = None
+        tokenizer_kw = {} if cache_dir is None else {"cache_dir": cache_dir}
+        self.tokenizer = AutoTokenizer.from_pretrained(model_source, **tokenizer_kw)
+        if config.hidden_size % 16 != 0:
+            raise ValueError(
+                f"Unsupported hidden_size={config.hidden_size}: expected divisible by 16 for QFormer heads."
+            )
+        self.knowledge_processor = QFormer(
+            dim=config.hidden_size,
+            embedding_dim=config.hidden_size,
+            dim_head=config.hidden_size // 16,
+            heads=16,
+            num_queries=32,
         )
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct",
-        )
-        self.knowledge_processor = QFormer()
         for param in self.knowledge_processor.parameters():
             param.requires_grad = True
         self.vocab_size = config.vocab_size
@@ -38,12 +60,58 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         self.knowledge_rope_deltas = None
         # Initialize weights and apply final processing
         self.post_init()
+
+    def _initialize_model_inf(self):
+        if self.model_inf is not None:
+            raise ValueError("model_inf is already initialized.")
+
+        model_inf_kw = dict(
+            torch_dtype=torch.bfloat16,
+            attn_implementation="flash_attention_2",
+        )
+        if self._cache_dir is not None:
+            model_inf_kw["cache_dir"] = self._cache_dir
+
+        import transformers.integrations.deepspeed as _ds_integration
+        saved_ds_ref = _ds_integration._hf_deepspeed_config_weak_ref
+        _ds_integration.unset_hf_deepspeed_config()
+        try:
+            self.model_inf = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                self._model_source,
+                **model_inf_kw,
+            )
+            # Mixed-modality monkey-patched forward expects this cache field.
+            self.model_inf.rope_deltas = None
+            # Training uses gradient checkpointing; keep cache disabled for model_inf too.
+            self.model_inf.config.use_cache = False
+        finally:
+            _ds_integration._hf_deepspeed_config_weak_ref = saved_ds_ref
+
+    def _sync_model_inf_buffers_to_device(self, target_device: torch.device):
+        if self.model_inf is None:
+            raise ValueError("model_inf must be initialized before syncing buffers.")
+        if self._model_inf_buffer_device == target_device:
+            return
+
+        for module in self.model_inf.modules():
+            for buffer_name, buffer_value in module.named_buffers(recurse=False):
+                if buffer_value is None:
+                    continue
+                if buffer_value.device != target_device:
+                    module._buffers[buffer_name] = buffer_value.to(target_device)
+
+            if hasattr(module, "original_inv_freq"):
+                original_inv_freq = module.original_inv_freq
+                if isinstance(original_inv_freq, torch.Tensor) and original_inv_freq.device != target_device:
+                    module.original_inv_freq = original_inv_freq.to(target_device)
+
+        self._model_inf_buffer_device = target_device
         
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.get_input_embeddings()
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -325,7 +393,7 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         )
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
         if inputs_embeds is None:
-            inputs_embeds = self.model.embed_tokens(input_ids)
+            inputs_embeds = self.get_input_embeddings()(input_ids.to(torch.long))
             if pixel_values is not None:
                 pixel_values = pixel_values.type(self.visual.dtype)
                 image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
@@ -403,7 +471,12 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         concatenated_embeddings, final_position_ids = self.get_compress_history_and_experience(inputs_embeds, position_ids,
                                history_input_ids, history_inputs_embeds, history_attention_mask, history_position_ids, history_pixel_values, history_image_grid_thw, history_cache_position, history_past_key_values,
                                experience_input_ids, experience_inputs_embeds, experience_attention_mask, experience_position_ids, experience_pixel_values, experience_image_grid_thw, experience_cache_position, experience_past_key_values)
-        
+
+        target_device = concatenated_embeddings.device
+        self._sync_model_inf_buffers_to_device(target_device)
+        if final_position_ids.device != target_device:
+            final_position_ids = final_position_ids.to(target_device)
+
         print('run inference model')
         outputs = self.model_inf(
             input_ids=None,
@@ -427,7 +500,7 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
             labels_sequence_length = labels.shape[1]
             remove_length = logits_sequence_length - labels_sequence_length
             logits = logits.float()
-            logits = logits[:, remove_length:, :] #QEDIT: remove the first 24 q-former tokens ##NOTE: change to 80 if 10
+            logits = logits[:, remove_length:, :]
             # Shift so that tokens < n predict n
             shift_logits = logits[..., :-1, :].contiguous()
             shift_labels = labels[..., 1:].contiguous()
@@ -488,10 +561,19 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         
         # Concatenate all compressed embeddings
         all_compressed_embeddings = torch.cat(compressed_embeddings_list, dim=1)
-        if all_compressed_embeddings.shape[1] > 24:
-            all_compressed_embeddings = all_compressed_embeddings[:, :24, :]
-        elif all_compressed_embeddings.shape[1] < 24:
-            all_compressed_embeddings = torch.cat([all_compressed_embeddings, all_compressed_embeddings[:, :24 - all_compressed_embeddings.shape[1], :]], dim=1)
+        target_prefix_tokens = self.knowledge_processor.num_queries * 6
+        if target_prefix_tokens <= 0:
+            raise ValueError(f"Invalid target prefix token count: {target_prefix_tokens}")
+        if all_compressed_embeddings.shape[1] > target_prefix_tokens:
+            all_compressed_embeddings = all_compressed_embeddings[:, :target_prefix_tokens, :]
+        elif all_compressed_embeddings.shape[1] < target_prefix_tokens:
+            all_compressed_embeddings = torch.cat(
+                [
+                    all_compressed_embeddings,
+                    all_compressed_embeddings[:, : target_prefix_tokens - all_compressed_embeddings.shape[1], :],
+                ],
+                dim=1,
+            )
             
         print(f"All compressed embeddings shape: {all_compressed_embeddings.shape}")
         
@@ -510,10 +592,7 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
         k_attention_mask = attention_mask[0]
         # print(self.tokenizer.decode(k_input_ids[0], skip_special_tokens=True))
         # Get embeddings
-        try:
-            k_inputs_embeds = self.model.embed_tokens(k_input_ids)
-        except Exception as e:
-            k_inputs_embeds = self.model.embed_tokens(k_input_ids.to(torch.long))
+        k_inputs_embeds = self.get_input_embeddings()(k_input_ids.to(torch.long))
         
         # Process pixel values if provided
         if k_pixel_values is not None:

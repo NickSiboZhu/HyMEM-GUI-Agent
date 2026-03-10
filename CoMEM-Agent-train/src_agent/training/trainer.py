@@ -1,12 +1,12 @@
 import os
 import torch
 import torch.nn as nn
+from functools import partial
 
 from transformers import Trainer
 from transformers.trainer import (
     is_sagemaker_mp_enabled,
     get_parameter_names,
-    ALL_LAYERNORM_LAYERS,
     is_peft_available,
     _is_peft_model,
     WEIGHTS_NAME,
@@ -16,6 +16,7 @@ from transformers.trainer import (
     PREFIX_CHECKPOINT_DIR,
     logger,
 )
+from transformers.pytorch_utils import ALL_LAYERNORM_LAYERS
 from transformers.models.auto.modeling_auto import (
     MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
 )
@@ -351,7 +352,11 @@ class QwenTrainer(Trainer):
         if not isinstance(train_dataset, torch.utils.data.IterableDataset):
             dataloader_params["sampler"] = self._get_train_sampler()
             dataloader_params["drop_last"] = self.args.dataloader_drop_last
-            dataloader_params["worker_init_fn"] = transformers.trainer_utils.seed_worker
+            dataloader_params["worker_init_fn"] = partial(
+                transformers.trainer_utils.seed_worker,
+                num_workers=self.args.dataloader_num_workers,
+                rank=self.args.process_index,
+            )
             dataloader_params["prefetch_factor"] = self.args.dataloader_prefetch_factor
 
         dataloader = DataLoader(train_dataset, **dataloader_params)

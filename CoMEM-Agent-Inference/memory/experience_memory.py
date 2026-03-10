@@ -17,12 +17,16 @@ import logging
 import re
 from typing import Optional, Dict
 from glob import glob
-LOG_PATH = "memory"
+from pathlib import Path
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LOG_PATH = os.path.join(PROJECT_ROOT, "memory")
 clip_similarity = CLIPTextSimilarity()
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
-logger.addHandler(logging.FileHandler(LOG_PATH + '/memory.log'))
+os.makedirs(LOG_PATH, exist_ok=True)
+logger.addHandler(logging.FileHandler(os.path.join(LOG_PATH, "memory.log")))
 
 
 def parse_action_json(message: str) -> Optional[Dict]:
@@ -83,11 +87,11 @@ def parse_action_json(message: str) -> Optional[Dict]:
 
 class Memory:
     """
-    A new Memory class that directly uses all jsonl files from training_data
+    A new Memory class that directly uses all jsonl files from data/training_data
     and creates a single pool of memories with embeddings for better generalization.
     """
     
-    def __init__(self, training_data_path="training_data", agent=None, faiss_index_path=None, multimodal=False, bank_size=None):
+    def __init__(self, training_data_path="data/training_data", agent=None, faiss_index_path=None, multimodal=False, bank_size=None):
         self.training_data_path = training_data_path
         self.multimodal = multimodal
         self.selected_conversations = None
@@ -134,8 +138,25 @@ class Memory:
         print(f"Total success folders found: {len(success_folders)}")
         total_conversations = 0
         for success_folder in success_folders:
-            dataset = success_folder.split('/')[-3]
-            domain = success_folder.split('/')[-2]
+            # Keep lexical paths (do not resolve symlinks) so relative structure
+            # remains stable when training_data_path contains symlinked subtrees.
+            root_path = Path(self.training_data_path)
+            success_path = Path(success_folder)
+            try:
+                relative_parts = success_path.relative_to(root_path).parts
+            except ValueError as exc:
+                raise ValueError(
+                    f"Success folder '{success_folder}' is not under training_data_path='{self.training_data_path}'."
+                ) from exc
+
+            if len(relative_parts) < 3 or relative_parts[-1] != "success":
+                raise ValueError(
+                    f"Unexpected success folder structure: '{success_folder}'. "
+                    "Expected '<dataset>/<domain>/.../success'."
+                )
+
+            dataset = relative_parts[0]
+            domain = relative_parts[1]
             jsonl_files = glob(os.path.join(success_folder, '*.jsonl'))
             print("Jsonl files: ", jsonl_files)
             # Load conversations from jsonl files

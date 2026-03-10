@@ -157,9 +157,9 @@ def get_inference_memory_embeddings(trajectory_path, dataset, domain):
     )
     
     if dataset == 'mmina':
-        config_path_list = [path for path in os.listdir(f'mmina/{domain}') if path.endswith('.json')]
+        config_path_list = [path for path in os.listdir(f'data/benchmarks/mmina/{domain}') if path.endswith('.json')]
         for config_path in config_path_list:
-            with open(f'mmina/{domain}/{config_path}', 'r') as f:
+            with open(f'data/benchmarks/mmina/{domain}/{config_path}', 'r') as f:
                 config = json.load(f)
                 question = config['intent']
                 process_single_file(question, dataset, domain, 'qwen2.5-vl-32b', memory)
@@ -179,6 +179,6 @@ def get_inference_memory_embeddings(trajectory_path, dataset, domain):
                 process_single_file(question, dataset, domain, 'qwen2.5-vl-32b', memory)
 
 if __name__ == '__main__':
-    get_inference_memory_embeddings(trajectory_path='training_data', dataset='mind2web', domain='test_domain_Service')
+    get_inference_memory_embeddings(trajectory_path='data/training_data', dataset='mind2web', domain='test_domain_Service')
     
     

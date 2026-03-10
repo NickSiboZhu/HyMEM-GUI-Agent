@@ -64,6 +64,15 @@ class DataArguments:
     data_path: str = field(
         default=None, metadata={"help": "Path to the training data."}
     )
+    mds_data_paths: Optional[str] = field(
+        default=None,
+        metadata={
+            "help": (
+                "Comma-separated MDS directories to load. "
+                "Example: /path/mds/mind2web,/path/mds/webvoyager"
+            )
+        },
+    )
     lazy_preprocess: bool = False
     image_folder: Optional[str] = field(default=None)
     knowledge_image_folder: Optional[str] = field(default=None)

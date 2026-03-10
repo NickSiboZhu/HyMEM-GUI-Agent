@@ -8,10 +8,8 @@ from data import make_supervised_data_module
 from params import DataArguments, ModelArguments, TrainingArguments
 from train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3, safe_save_model_for_hf_trainer
 import pathlib
-from liger_kernel.transformers import apply_liger_kernel_to_qwen2_vl
 from monkey_patch_forward import replace_qwen2_5_with_mixed_modality_forward, replace_qwen_2_with_mixed_modality_forward
 from qwenVL_compressor import Qwen2_5_VLForConditionalGeneration_new
-from qwenVL_compressor2 import Qwen2VLForConditionalGeneration_new
 # import wandb
 # os.environ["WANDB_PROJECT"] = ""
 # os.environ["WANDB_LOG_MODEL"] = "checkpoint"
@@ -104,6 +102,7 @@ def train():
         replace_qwen_2_with_mixed_modality_forward(use_liger=use_liger)
         # This is becuase mixed-modality training monkey-patches the model forward method.
         if use_liger:
+            from liger_kernel.transformers import apply_liger_kernel_to_qwen2_vl
             apply_liger_kernel_to_qwen2_vl(fused_linear_cross_entropy=False)
     
 
@@ -156,6 +155,7 @@ def train():
             )
     else:
         print('Loading Qwen2 model...')
+        from qwenVL_compressor2 import Qwen2VLForConditionalGeneration_new
         model = Qwen2VLForConditionalGeneration_new.from_pretrained(
             model_args.model_id,
             torch_dtype=compute_dtype,
@@ -262,6 +262,10 @@ def train():
         non_lora_state_dict = get_peft_state_non_lora_maybe_zero_3(
             model.named_parameters(), require_grad_only=False
         )
+        modules_to_save_state_dict = {
+            key: value for key, value in non_lora_state_dict.items() if "modules_to_save." in key
+        }
+        state_dict.update(modules_to_save_state_dict)
 
         if local_rank == 0 or local_rank == -1:
             model.config.save_pretrained(training_args.output_dir)

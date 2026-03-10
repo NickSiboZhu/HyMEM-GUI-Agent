@@ -79,6 +79,84 @@ class TestRunner:
         # the user actually has running (e.g., qwen3-vl on :8007).
         self.evaluate_model = load_tool_llm(self.args)
         self.evaluator = LLMEvaluator(vllm_client=self.evaluate_model)
+
+    def _iter_usage_models(self):
+        """Yield unique model instances that can expose token usage."""
+        candidates = [
+            ("agent_llm", getattr(self.agent, "llm", None)),
+            ("agent_tool_llm", getattr(self.agent, "tool_llm", None)),
+            ("evaluate_llm", getattr(self, "evaluate_model", None)),
+            ("grounding_llm", getattr(self.args, "grounding_model", None)),
+        ]
+        seen = set()
+        for source_name, model in candidates:
+            if model is None:
+                continue
+            model_id = id(model)
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            yield source_name, model
+
+    def _reset_task_token_usage(self):
+        """Reset per-task token counters on all usage-aware models."""
+        for _, model in self._iter_usage_models():
+            reset_fn = getattr(model, "reset_usage_counters", None)
+            if callable(reset_fn):
+                reset_fn()
+
+    def _log_task_token_usage(self, config_file: str):
+        """Log per-task token usage totals (all model calls in this task)."""
+        aggregate = {
+            "calls_total": 0,
+            "calls_with_usage": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+        }
+        has_usage_source = False
+
+        for source_name, model in self._iter_usage_models():
+            get_fn = getattr(model, "get_usage_counters", None)
+            if not callable(get_fn):
+                continue
+            counters = get_fn() or {}
+            has_usage_source = True
+
+            model_name = getattr(model, "model_name", "unknown")
+            server_url = getattr(model, "server_url", "local_transformers")
+            self.logger.info(
+                "[TokenUsage][TaskSource] "
+                f"config={config_file} source={source_name} model={model_name} server={server_url} "
+                f"calls_total={int(counters.get('calls_total', 0))} "
+                f"calls_with_usage={int(counters.get('calls_with_usage', 0))} "
+                f"prompt_tokens={int(counters.get('prompt_tokens', 0))} "
+                f"completion_tokens={int(counters.get('completion_tokens', 0))} "
+                f"total_tokens={int(counters.get('total_tokens', 0))} "
+                f"cache_read_tokens={int(counters.get('cache_read_tokens', 0))} "
+                f"cache_write_tokens={int(counters.get('cache_write_tokens', 0))} "
+                f"reasoning_tokens={int(counters.get('reasoning_tokens', 0))}"
+            )
+
+            for key in aggregate:
+                aggregate[key] += int(counters.get(key, 0))
+
+        if has_usage_source:
+            self.logger.info(
+                "[TokenUsage][TaskTotal] "
+                f"config={config_file} "
+                f"calls_total={aggregate['calls_total']} "
+                f"calls_with_usage={aggregate['calls_with_usage']} "
+                f"prompt_tokens={aggregate['prompt_tokens']} "
+                f"completion_tokens={aggregate['completion_tokens']} "
+                f"total_tokens={aggregate['total_tokens']} "
+                f"cache_read_tokens={aggregate['cache_read_tokens']} "
+                f"cache_write_tokens={aggregate['cache_write_tokens']} "
+                f"reasoning_tokens={aggregate['reasoning_tokens']}"
+            )
         
     def run(self, config_file_list: list[str]):
         """Run the main test loop"""
@@ -122,6 +200,7 @@ class TestRunner:
         self.logger.info(f"[Intent]: {intent}")
         
         self.agent.reset(config_file)
+        self._reset_task_token_usage()
         self.agent.current_step = 0
         trajectory: Trajectory = []
         
@@ -310,6 +389,7 @@ class TestRunner:
 
         result = "PASS" if score==1 else "FAIL"
         self.logger.info(f"[Result] ({result}) {config_file}")
+        self._log_task_token_usage(config_file)
         
         render_helper.close()
         

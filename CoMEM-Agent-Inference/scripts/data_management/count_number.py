@@ -5,7 +5,7 @@ incomplete_failed_path_txt = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/coun
 admitted_failed_path_txt = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/count_result/admitted_failed_path.txt'
 other_failed_path_txt = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/count_result/other_failed_path.txt'
 
-path = '/home/wenyi/CoMEM-Agent/CoMEM-Agent-Inference/training_data/expand_memory'
+path = 'data/training_data/expand_memory'
 all_subsets = os.listdir(path)
 all_subsets = [subset for subset in all_subsets if os.path.isdir(os.path.join(path, subset))]
 total_success = 0

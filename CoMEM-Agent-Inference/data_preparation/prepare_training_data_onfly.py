@@ -1,7 +1,17 @@
 import json
 import os
 import sys
-sys.path.append('GUI-Agent')
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+INFERENCE_ROOT = REPO_ROOT / "CoMEM-Agent-Inference"
+if not INFERENCE_ROOT.is_dir():
+    raise FileNotFoundError(f"Could not find CoMEM-Agent-Inference at {INFERENCE_ROOT}")
+if str(INFERENCE_ROOT) not in sys.path:
+    sys.path.append(str(INFERENCE_ROOT))
+SYSTEM_PROMPT_PATH = INFERENCE_ROOT / "agent" / "prompts" / "system_prompt_simple.txt"
+if not SYSTEM_PROMPT_PATH.is_file():
+    raise FileNotFoundError(f"Could not find system prompt at {SYSTEM_PROMPT_PATH}")
 
 from memory.experience_memory import Memory
 from data_preparation.help_functions import *
@@ -19,7 +29,7 @@ columns = {
     'recent_trajectory': 'json'
 }
 
-training_data_path = 'training_data'
+training_data_path = 'data/training_data'
 CLICK_NUM = 0
 TYPE_NUM = 0
 SCROLL_NUM = 0
@@ -106,7 +116,7 @@ def process_single_file(file_path, dataset, domain, model, memory, all_samples, 
             recent_trajectory = [item['actions'][0] for item in recent_trajectory]
                 
             ####################
-            with open('GUI-Agent/agent/prompts/system_prompt_simple.txt', 'r') as f:
+            with open(SYSTEM_PROMPT_PATH, 'r') as f:
                 system_prompt = f.read()
             user_prompt = f"Your task is: {data['task_description']}. This is the current screenshot. Please give the next action in structured JSON format."
             if len(recent_trajectory) > 0:
@@ -230,6 +240,12 @@ def load_trajectories_onfly(trajectory_path, max_samples=None, filter_by_dataset
                         print(f'valid_file_nums_per_dataset: {valid_file_nums_per_dataset}')
                         return all_samples
                     
+    if len(all_samples) == 0:
+        raise ValueError(
+            f"No training samples generated from trajectory_path={trajectory_path}, "
+            f"filter_by_dataset={filter_by_dataset}. Cannot compute action ratios."
+        )
+
     with open('training_data_detail.txt', 'w') as f:
         f.write(f'Valid files: {valid_files}\n')
         f.write(f'CLICK_NUM: {CLICK_NUM}/{len(all_samples)}, {CLICK_NUM/len(all_samples)*100}%\n')
@@ -242,5 +258,5 @@ def load_trajectories_onfly(trajectory_path, max_samples=None, filter_by_dataset
 
 
 if __name__ == '__main__':
-    load_trajectories_onfly(trajectory_path='training_data', max_samples=10, filter_by_dataset=['expand_memory'])
+    load_trajectories_onfly(trajectory_path='data/training_data', max_samples=10, filter_by_dataset=['expand_memory'])
     

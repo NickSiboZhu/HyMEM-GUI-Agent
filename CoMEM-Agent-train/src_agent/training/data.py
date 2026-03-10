@@ -1,10 +1,11 @@
 import copy
 import os
+import math
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Optional
 import torch
 import transformers
-import ujson as json
+import json
 from torch.utils.data import Dataset
 from qwen_vl_utils import process_vision_info
 from PIL import Image
@@ -26,18 +27,30 @@ import subprocess
 from itertools import islice
 import random
 
+def _parse_mds_paths(mds_data_paths: Optional[str]) -> list[str]:
+    if mds_data_paths is None:
+        return []
+    parsed_paths = [path.strip() for path in mds_data_paths.split(",") if path.strip()]
+    if not parsed_paths:
+        raise ValueError("`mds_data_paths` was provided but no valid paths were parsed.")
+    for path in parsed_paths:
+        if not os.path.isdir(path):
+            raise FileNotFoundError(f"MDS path does not exist: {path}")
+    return parsed_paths
+
+
 def load_mds(mds_dir):
-    #subprocess.run(f"rm -f /dev/shm/*_locals", shell=True)
-    dataset = StreamingDataset(local=mds_dir,
-                           remote=None,
-                           shuffle=False,
-                           batch_size=1)
+    if not os.path.isdir(mds_dir):
+        raise FileNotFoundError(f"MDS directory does not exist: {mds_dir}")
+    dataset = StreamingDataset(
+        local=mds_dir,
+        remote=None,
+        shuffle=False,
+        batch_size=1,
+    )
     records = []
-    need_domain = ['mind2web_train', 'expand_memory']
-    for sample in tqdm(dataset, desc="Loading MDS files"):
-    # for sample in tqdm(islice(dataset, 100), desc="Loading MDS files", total=100):
-        if any(domain in sample['task_description'] for domain in need_domain):
-            records.append(sample)
+    for sample in tqdm(dataset, desc=f"Loading MDS files from {mds_dir}"):
+        records.append(sample)
     return records
 
 def load_trajectories_direct(trajectory_path):
@@ -55,6 +68,26 @@ def load_trajectories_direct(trajectory_path):
     )
     random.shuffle(records)
     return records
+
+def minimal_resize_by_pixels(image: Image.Image, max_pixels: int) -> Image.Image:
+    if max_pixels <= 0:
+        raise ValueError(f"Invalid max_pixels: {max_pixels}")
+    width, height = image.size
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid image size: width={width}, height={height}")
+
+    current_pixels = width * height
+    if current_pixels <= max_pixels:
+        return image
+
+    scale = math.sqrt(max_pixels / current_pixels)
+    resized_width = max(28, int(width * scale))
+    resized_height = max(28, int(height * scale))
+
+    # Keep dimensions aligned to the vision patch granularity.
+    resized_width = max(28, (resized_width // 28) * 28)
+    resized_height = max(28, (resized_height // 28) * 28)
+    return image.resize((resized_width, resized_height), Image.BICUBIC)
 
 def truncate_sequence(input_ids, labels, max_length, eos_token_id):
     if input_ids.size(0) > max_length:
@@ -130,8 +163,6 @@ def get_video_info(video_path, min_pixels, max_pixels, fps):
 
     return video_input[0], video_kwargs
 
-list_data_dict = load_trajectories_direct(trajectory_path='training_data')
-
 class SupervisedDataset(Dataset):
     """Dataset for supervised fine-tuning."""
 
@@ -147,7 +178,24 @@ class SupervisedDataset(Dataset):
         
         self.model_id = model_id
         self.processor = processor
-        self.list_data_dict = list_data_dict
+        mds_paths = _parse_mds_paths(getattr(data_args, "mds_data_paths", None))
+        if mds_paths:
+            merged_records = []
+            for mds_path in mds_paths:
+                mds_records = load_mds(mds_path)
+                if not mds_records:
+                    raise ValueError(f"No samples loaded from MDS path: {mds_path}")
+                merged_records.extend(mds_records)
+                print(f"Loaded {len(mds_records)} samples from MDS path: {mds_path}")
+            if not merged_records:
+                raise ValueError("No samples were loaded from the provided `mds_data_paths`.")
+            random.shuffle(merged_records)
+            self.list_data_dict = merged_records
+            print(f"Total merged MDS samples: {len(self.list_data_dict)}")
+        else:
+            if not isinstance(data_path, str) or not data_path:
+                raise ValueError("`data_path` must be a non-empty string when `mds_data_paths` is not set.")
+            self.list_data_dict = load_trajectories_direct(trajectory_path=data_path)
         self.data_args = data_args
         self.padding = padding
         self.image_min_pixel = data_args.image_min_pixels
@@ -271,11 +319,14 @@ class SupervisedDataset(Dataset):
             history_images.append(image)
             history_text += f"{DEFAULT_IM_START_TOKEN}user\n{DEFAULT_IMAGE_TOKEN}{action}{DEFAULT_IM_END_TOKEN}\n"
             
-        h_inputs = processor(text=[history_text], images=history_images, padding=False, return_tensors='pt')
-        h_input_ids = h_inputs['input_ids'].squeeze(0)
-        all_history_pixel_values.append(h_inputs['pixel_values'])
-        all_history_image_grid_thw.append(h_inputs['image_grid_thw'])
-        all_history_input_ids.append(h_input_ids)
+        if history_images:
+            h_inputs = processor(text=[history_text], images=history_images, padding=False, return_tensors='pt')
+            h_input_ids = h_inputs['input_ids'].squeeze(0)
+            all_history_pixel_values.append(h_inputs['pixel_values'])
+            all_history_image_grid_thw.append(h_inputs['image_grid_thw'])
+            all_history_input_ids.append(h_input_ids)
+        elif history_text:
+            raise ValueError("history_text is non-empty but history_images is empty.")
 
         # Process similar trajectories as experience
         all_experience_input_ids = []
@@ -299,6 +350,7 @@ class SupervisedDataset(Dataset):
                     image_bytes = base64.b64decode(image_base64)
                 
                 image = Image.open(BytesIO(image_bytes))
+                image = minimal_resize_by_pixels(image, self.image_max_pixel)
                 trajectory_images.append(image)
                 
                 trajectory_text += f"{DEFAULT_IM_START_TOKEN}user\n{DEFAULT_IMAGE_TOKEN}{action}{DEFAULT_IM_END_TOKEN}\n"

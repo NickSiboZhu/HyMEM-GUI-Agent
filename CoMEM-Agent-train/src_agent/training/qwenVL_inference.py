@@ -18,8 +18,13 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
 
     def __init__(self, config, max_memory=None, device_map=None):
         super().__init__(config)
+        # Determine base model from config (supports both 7B and 32B)
+        if config.hidden_size == 5120:
+            base_model_name = "Qwen/Qwen2.5-VL-32B-Instruct"
+        else:
+            base_model_name = "Qwen/Qwen2.5-VL-7B-Instruct"
         self.model_inf = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct",
+            base_model_name,
             torch_dtype=torch.bfloat16,
             attn_implementation="flash_attention_2",
             low_cpu_mem_usage=True,
@@ -27,9 +32,15 @@ class Qwen2_5_VLForConditionalGeneration_new(Qwen2_5_VLForConditionalGeneration)
             device_map=device_map
         )
         self.tokenizer = AutoTokenizer.from_pretrained(
-            "Qwen/Qwen2.5-VL-7B-Instruct",
+            base_model_name,
         )
-        self.knowledge_processor = QFormer()
+        self.knowledge_processor = QFormer(
+            dim=config.hidden_size,
+            embedding_dim=config.hidden_size,
+            dim_head=config.hidden_size // 16,
+            heads=16,
+            num_queries=4,
+        )
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.rope_deltas = None  # cache rope_deltas here
