@@ -166,6 +166,7 @@ datasets/
 *.jpeg
 *.gif
 *.bmp
+!CoMEM-Agent-Inference/media/main_figure.png
 
 # Browser automation
 browser_data/

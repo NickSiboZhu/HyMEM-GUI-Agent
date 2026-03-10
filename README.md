@@ -13,7 +13,7 @@ Main results from the paper show:
 - performance surpassing strong closed-source APIs including Gemini2.5-Pro-Vision and GPT-4o in the reported setup.
 
 <p align="center">
-  <img src="CoMEM-Agent-Inference/media/agent_comem_combined.drawio%20(1).png" alt="HyMEM overview" width="100%">
+  <img src="CoMEM-Agent-Inference/media/main_figure.png" alt="HyMEM overview" width="100%">
 </p>
 
 ## Paper
